@@ -63,7 +63,7 @@ const STUBS = {
       return globalThis.__deferCheck.providers.get(agentId) ?? null;
     };
     export const readAgentStates = async () => new Map();
-    export const withDaemon = async (work) => work({});
+    export const withAuthenticatedDaemon = async (work) => work({});
     export const clearCaches = () => {};
   `,
   "../shared/lifecycle": `export const lifecycle = globalThis.__deferCheck.lifecycle;`,

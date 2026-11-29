@@ -16,7 +16,7 @@ const stubs = {
     updatePending: async (id, patch) => { const w = globalThis.__deferDelivery; await w.beforeClaim?.(); const item = w.items.find(i => i.id === id); if (!item || item.state !== 'pending') return {item:null,reason:'settled'}; Object.assign(item,patch);return {item:structuredClone(item),reason:null}; }
   };`,
   "./daemon": `export const readAgentStates = async () => globalThis.__deferDelivery.states;
-    export const withDaemon = async work => work({sendMessage:async (agentId,text,options) => {const w=globalThis.__deferDelivery;w.sent.push({agentId,text,options});if(w.fail)throw new Error('send failed');}});
+    export const withAuthenticatedDaemon = async work => work({sendMessage:async (agentId,text,options) => {const w=globalThis.__deferDelivery;w.sent.push({agentId,text,options});if(w.fail)throw new Error('send failed');}});
     export const clearCaches = () => {}; export const fetchSessionResetsAt = async () => null; export const getProviderByAgentId = async () => 'codex';`,
   "../shared/lifecycle": `export const lifecycle=globalThis.__deferDelivery.lifecycle;`,
 };

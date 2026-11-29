@@ -6,7 +6,7 @@ import {
   fetchSessionResetsAt,
   getProviderByAgentId,
   readAgentStates,
-  withDaemon,
+  withAuthenticatedDaemon,
 } from "./daemon";
 import { lifecycle } from "../shared/lifecycle";
 import type { Deferred, Trigger } from "../shared/defer";
@@ -141,7 +141,7 @@ export async function selectDue(pending: Deferred[], now: number): Promise<Defer
 }
 
 export async function deliver(due: Deferred[]): Promise<void> {
-  await withDaemon(async (client) => {
+  await withAuthenticatedDaemon(async (client) => {
     const states = await readAgentStates(client);
     for (const item of due) {
       const state = states.get(item.agentId);

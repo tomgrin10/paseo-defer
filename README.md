@@ -57,7 +57,7 @@ On a phone the popover opens as a bottom sheet and the Deferred screen stacks ea
 
 ## Data and access
 
-Paseo plugins run trusted, unsandboxed code on the daemon host. Queued messages and settings live in `$PASEO_HOME/plugin-data/defer/`. For password-protected daemons, the plugin reads `PASEO_PASSWORD`, then `PASEO_PASSWORD_FILE`, then `~/paseo-hub/secrets/daemon-password`, and never logs or stores it.
+Paseo plugins run trusted, unsandboxed code on the daemon host. Queued messages and settings live in `$PASEO_HOME/plugin-data/defer/`. The scheduler reuses Paseo's authenticated plugin connection, so a password-protected daemon normally needs no extra setup. Before the host has supplied that connection after a restart, the direct fallback reads `PASEO_PASSWORD`, then `PASEO_PASSWORD_FILE`, then `~/paseo-hub/secrets/daemon-password`, and never logs or stores it.
 
 ## Development
 
