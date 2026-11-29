@@ -167,7 +167,7 @@ const THEME = {
 
 const ENTRY = resolve(DIR, `.check-composer.${LOCALE}.entry.ts`);
 const ENTRY_SOURCE = `export { DeferComposer, DeferredRow, deferStyles } from "./client/composer";
-export { clockPlaceholder, describeInstant, formatClock, formatDuration, formatResetLabel, uses12HourClock } from "./shared/format";
+export { clockPlaceholder, describeInstant, formatClock, formatDateInput, formatDuration, formatResetLabel, uses12HourClock } from "./shared/format";
 export { offerComposerDraft, offerDefer } from "./client/handoff";
 export { attachComposerHost } from "./client/host-composer";
 `;
@@ -447,6 +447,26 @@ try {
   check(
     (ui.find("Deliver in the PM") !== undefined) === hour12,
     "the AM/PM controls appear only where the clock is ambiguous",
+  );
+
+  const dated = await harness();
+  dated.press("Deliver At…");
+  check(dated.find("Delivery date")?.type === HOST_TEXT_INPUT, "At… offers an explicit date field");
+  const oneWeekOut = new Date(Date.now() + 7 * 24 * 3600_000);
+  const writtenDate = dated.graph.formatDateInput(oneWeekOut.toISOString());
+  dated.type("Delivery date", writtenDate);
+  dated.type("Delivery time", "9:30 pm");
+  dated.type("Message to defer", "next week's reminder");
+  check(dated.text().includes(writtenDate) || dated.text().includes("Sends"), "an explicit date resolves before queueing");
+  dated.press("Defer this message");
+  await settle();
+  const datedCall = dated.rpc.of("defer.create")[0];
+  const datedAt = new Date(datedCall?.input.trigger.iso ?? 0);
+  check(datedCall?.input.trigger.kind === "at", "an explicit date queues as an absolute instant");
+  check(
+    dated.graph.formatDateInput(datedAt.toISOString()) === writtenDate &&
+      datedAt.getHours() === 21 && datedAt.getMinutes() === 30,
+    "the queued instant keeps the chosen local date and time",
   );
 
   ui.type("Delivery time", "9:30am");
