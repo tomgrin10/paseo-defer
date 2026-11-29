@@ -166,16 +166,18 @@ const THEME = {
 };
 
 const ENTRY = resolve(DIR, `.check-composer.${LOCALE}.entry.ts`);
-const ENTRY_SOURCE = `export { DeferComposer, deferStyles } from "./client/composer";
+const ENTRY_SOURCE = `export { DeferComposer, DeferredRow, deferStyles } from "./client/composer";
 export { clockPlaceholder, describeInstant, formatClock, formatDuration, formatResetLabel, uses12HourClock } from "./shared/format";
-export { offerComposerDraft } from "./client/handoff";
+export { offerComposerDraft, offerDefer } from "./client/handoff";
+export { attachComposerHost } from "./client/host-composer";
 `;
 
 /** Records every RPC the composer makes, and answers them plausibly. */
-function createRpcLog() {
+function createRpcLog({ failCreate = false } = {}) {
   const calls = [];
   const useRpc = (contract) => async (input) => {
     calls.push({ name: contract.name, input });
+    if (contract.name === "defer.create" && failCreate) throw new Error("daemon unreachable");
     if (contract.name === "defer.create") {
       return {
         item: {
@@ -258,8 +260,35 @@ Object.defineProperty(globalThis, "localStorage", {
   },
 });
 
-async function harness({ editing = null, acceptComposerDraft = false, beforeMount, resetsAt = null } = {}) {
-  const rpc = createRpcLog();
+/**
+ * Stands in for Paseo 0.16's `client.composers({ agentId })`: one live composer
+ * per known agent, recording every `setPrompt`.
+ */
+function createComposerHost(prompt) {
+  const composer = {
+    prompt,
+    sets: [],
+    setPrompt(text) {
+      this.sets.push(text);
+      this.prompt = text;
+    },
+  };
+  return {
+    composer,
+    host: { composers: ({ agentId }) => (agentId === "agent-1" ? [composer] : []) },
+  };
+}
+
+async function harness({
+  editing = null,
+  acceptComposerDraft = false,
+  beforeMount,
+  resetsAt = null,
+  usedPct = null,
+  composerHost = null,
+  failCreate = false,
+} = {}) {
+  const rpc = createRpcLog({ failCreate });
   const created = [];
   const saved = [];
   let editingItem = editing;
@@ -285,7 +314,7 @@ async function harness({ editing = null, acceptComposerDraft = false, beforeMoun
     },
     "@getpaseo/plugin": { defineRpc: (d) => d },
     "@getpaseo/plugin/client": { useRpc: rpc.useRpc },
-    "@getpaseo/plugin/client/react-native": { TextInput: HOST_TEXT_INPUT },
+    "@getpaseo/plugin/client/ui": { TextInput: HOST_TEXT_INPUT, Icon: "Icon" },
   };
   const graph = instantiateBundle(CODE, (id) => {
     if (id === "zod") return zod;
@@ -298,6 +327,7 @@ async function harness({ editing = null, acceptComposerDraft = false, beforeMoun
     styles: graph.deferStyles(THEME, { compact: false, platform: "web" }),
     agentId: "agent-1",
     resetsAt,
+    usedPct,
     usageError: null,
     editing: editingItem,
     onEditingChange: (item) => {
@@ -309,6 +339,7 @@ async function harness({ editing = null, acceptComposerDraft = false, beforeMoun
     acceptComposerDraft,
   });
 
+  if (composerHost !== null) graph.attachComposerHost(composerHost.host);
   // A press reads the composer and opens the panel, in that order, so an offer
   // made here is the one a real panel finds waiting for it.
   beforeMount?.(graph);
@@ -321,6 +352,7 @@ async function harness({ editing = null, acceptComposerDraft = false, beforeMoun
   return {
     graph,
     rpc,
+    tree: () => runtime.tree(),
     created,
     saved,
     find,
@@ -351,6 +383,10 @@ try {
   check(ui.selected("Deliver 15m"), "a preset is chosen to begin with");
   check(ui.find("How long to wait") === undefined, "the wait field stays out of the way until asked for");
   check(ui.find("Delivery time") === undefined, "the time field stays out of the way until asked for");
+  check(/Sends (today|tomorrow) at .* · in 15m/.test(ui.text()), "a preset says when it sends before anything is queued");
+  ui.press("Deliver 3h");
+  check(/Sends (today|tomorrow) at .* · in 3h/.test(ui.text()), "the send time follows the chosen preset");
+  ui.press("Deliver 15m");
 
   // A multi-day provider window needs the date in the compact reset chip. A
   // clock alone looks like the reset is later today, which is especially
@@ -365,6 +401,12 @@ try {
   );
   resetUi.press("Deliver Session reset");
   check(resetUi.text().includes(`Next reset ${resetDate}`), "the selected reset hint names the same date");
+  check(!resetUi.text().includes("of the window used"), "no usage share is claimed when the provider gave none");
+  const usageUi = await harness({ resetsAt: farReset, usedPct: 86.4 });
+  usageUi.press("Deliver Session reset");
+  check(usageUi.text().includes("86% of the window used"), "the reset hint says how much of the window is spent");
+  const bar = [...walk(usageUi.tree())].find((node) => typeof node?.type === "function" && node.type.name === "UsageBar");
+  check(bar?.props.usedPct === 86.4, "the usage bar draws the same share");
 
   // --- A typed wait: the case no preset chip can cover ---
   ui.press("Deliver In…");
@@ -467,10 +509,13 @@ try {
     error: null,
   };
   const edit = await harness({ editing: queued });
-  check(edit.selected("Deliver In…"), "editing a typed wait comes back to the In… option");
-  check(edit.find("How long to wait")?.props.value === "7m", "editing a typed wait shows the wait, not the clock time");
+  // An edit opens on the time the message already has, named, and selected.
+  check(edit.selected("Keep the current send time"), "editing starts on the message's own send time");
+  check(edit.text().includes(`Keep · ${edit.graph.formatClock(queued.dueAt)}`), "the kept option names the time it keeps");
+  check(!["Deliver 15m", "Deliver 1h", "Deliver 3h", "Deliver In…", "Deliver At…"].some((label) => edit.selected(label)), "no other option claims to be the current timing");
   check(edit.find("Message to defer")?.props.value === "already waiting", "editing loads the message");
-  check(edit.text().includes(`Sends ${edit.graph.describeInstant(queued.dueAt)}.`), "editing confirms the preserved delivery time rather than restarting the shown wait");
+  check(edit.text().includes(`Sends ${edit.graph.describeInstant(queued.dueAt)}`), "editing confirms the preserved delivery time rather than restarting the shown wait");
+  check(edit.find("Keep the current send time") !== undefined && !edit.text().includes("Timing only changes"), "the kept time explains itself without a caveat");
 
   edit.type("Message to defer", "fixed a typo");
   edit.press("Save this deferred message");
@@ -480,6 +525,14 @@ try {
   check(untouched?.input.text === "fixed a typo", "an edit saves the new text");
   // The wait round-trips through its own label, so re-saving must not restart it.
   check(untouched?.input.trigger === undefined, "fixing the text of a typed wait does not re-anchor it");
+
+  // Opening In… on the same message shows its typed wait, and saving that unchanged still keeps the time.
+  const reopened = await harness({ editing: queued });
+  reopened.press("Deliver In…");
+  check(reopened.find("How long to wait")?.props.value === "7m", "editing a typed wait shows the wait, not the clock time");
+  reopened.press("Save this deferred message");
+  await settle();
+  check(reopened.rpc.of("defer.update")[0]?.input.trigger === undefined, "re-saving the same typed wait does not re-anchor it");
 
   const retime = await harness({ editing: queued });
   retime.press("Deliver 1h");
@@ -501,6 +554,7 @@ try {
     handed.value("Message to defer") === "look at the failing test",
     "what was typed in the prompt box is in the message box as the panel opens",
   );
+  check(handed.text().includes("Clear it there so it isn't sent twice"), "a copied draft warns that the prompt box still holds it");
 
   composerDraft = "a later prompt";
   handed.graph.offerComposerDraft("agent-1");
@@ -516,6 +570,7 @@ try {
     handed.value("Message to defer") === "my own words",
     "a hand-over never overwrites a message being written",
   );
+  check(!handed.text().includes("Clear it there"), "the copy warning goes once the message is the user's own");
 
   handed.type("Message to defer", "");
   handed.graph.offerComposerDraft("agent-1");
@@ -535,6 +590,95 @@ try {
     unasked.value("Message to defer") === "",
     "a view that was not opened from a composer is handed nothing",
   );
+  // --- Paseo 0.16: Defer clears the prompt box it took the text from ---
+  {
+    const offer = (graph) => graph.offerComposerDraft("agent-1");
+    composerDraft = "a stale persisted draft";
+    const live = createComposerHost("fix the flaky test");
+    const moved = await harness({ acceptComposerDraft: true, composerHost: live, beforeMount: offer });
+    check(
+      moved.value("Message to defer") === "fix the flaky test",
+      "on 0.16 the hand-over reads the live prompt, not the persisted draft store",
+    );
+    check(moved.text().includes("Defer clears it there once this is queued"), "on 0.16 the note says the prompt box will be cleared");
+    check(!moved.text().includes("Clear it there so it isn't sent twice"), "on 0.16 the user is not asked to clear the prompt box by hand");
+    check(live.composer.sets.length === 0, "nothing is cleared before the message is queued");
+    moved.press("Defer this message");
+    await settle();
+    check(moved.rpc.of("defer.create")[0]?.input.text === "fix the flaky test", "the taken text is what is queued");
+    check(live.composer.prompt === "" && live.composer.sets.join("|") === "", "queueing the taken text empties the prompt box once");
+
+    const typedSince = createComposerHost("fix the flaky test");
+    const raced = await harness({ acceptComposerDraft: true, composerHost: typedSince, beforeMount: offer });
+    typedSince.composer.prompt = "fix the flaky test, and the lint";
+    raced.press("Defer this message");
+    await settle();
+    check(raced.rpc.of("defer.create").length === 1, "a prompt box changed meanwhile still lets the message queue");
+    check(
+      typedSince.composer.sets.length === 0 && typedSince.composer.prompt === "fix the flaky test, and the lint",
+      "a prompt box the user changed meanwhile is left alone",
+    );
+
+    const failing = createComposerHost("fix the flaky test");
+    const failed = await harness({ acceptComposerDraft: true, composerHost: failing, failCreate: true, beforeMount: offer });
+    failed.press("Defer this message");
+    await settle();
+    check(failing.composer.sets.length === 0, "a failed defer never clears the prompt box");
+    check(failed.value("Message to defer") === "fix the flaky test", "a failed defer keeps the message in the Defer box");
+
+    const rewritten = createComposerHost("fix the flaky test");
+    const own = await harness({ acceptComposerDraft: true, composerHost: rewritten, beforeMount: offer });
+    own.type("Message to defer", "something else entirely");
+    own.press("Defer this message");
+    await settle();
+    check(rewritten.composer.sets.length === 0, "a message the user rewrote in the Defer box does not clear the prompt box");
+
+    // A `/defer ship it` line hands text over too, but not from the prompt box,
+    // even when the prompt box happens to hold the same words.
+    const slashHost = createComposerHost("ship it");
+    const slash = await harness({
+      acceptComposerDraft: true,
+      composerHost: slashHost,
+      beforeMount: (graph) => graph.offerDefer("agent-1", { text: "ship it", trigger: null }),
+    });
+    check(slash.value("Message to defer") === "ship it", "a /defer line's text is handed over");
+    slash.press("Defer this message");
+    await settle();
+    check(slashHost.composer.sets.length === 0, "a hand-over that did not come from the prompt box never clears it");
+  }
+
+  // Send now: a waiting row offers it and passes its item up; a settled or
+  // in-flight row offers no way to jump the queue.
+  const sendNowLabel = "Send this deferred message now";
+  const sent = [];
+  const rowFor = (state, extra = {}) =>
+    ui.graph.DeferredRow({
+      styles: ui.graph.deferStyles(THEME, { compact: false, platform: "web" }),
+      item: { id: "row-1", text: "later", state },
+      meta: "",
+      editing: false,
+      onEdit: () => {},
+      onSendNow: (item) => sent.push(item.id),
+      onCancel: () => {},
+      ...extra,
+    });
+  const rowButton = (state) => [...walk(rowFor(state))].find((node) => node?.props?.accessibilityLabel === sendNowLabel);
+  rowButton("pending")?.props.onPress();
+  check(sent.join() === "row-1", "Send now on a waiting row hands that row up");
+  check(rowButton("sending") === undefined, "an in-flight row offers no Send now");
+  check(rowButton("sent") === undefined, "a settled row offers no Send now");
+  for (const extra of [{ editing: true }, { scheduling: true }]) {
+    const row = [...walk(rowFor("pending", extra))];
+    const send = row.find(node => node?.props?.accessibilityLabel === sendNowLabel);
+    check(send?.props.disabled === true, "Send now waits for edits or an in-flight schedule");
+    if (extra.scheduling) {
+      check(JSON.stringify(send).includes("Scheduling…"), "pending scheduling has accurate feedback");
+      for (const label of ["Edit this deferred message", "Cancel this deferred message"]) {
+        check(row.find(node => node?.props?.accessibilityLabel === label)?.props.disabled === true, "conflicting row actions wait for scheduling");
+      }
+    }
+  }
+
 } catch (error) {
   failures.push(error instanceof Error ? (error.stack ?? error.message) : String(error));
 }

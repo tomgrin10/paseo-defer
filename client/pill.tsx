@@ -1,6 +1,6 @@
 import type { PluginCleanup, PluginTheme } from "@getpaseo/plugin";
-import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
+import type { PluginButtonContentProps, PluginButtonIconProps, PluginClientContext } from "@getpaseo/plugin/client";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import {
@@ -11,10 +11,16 @@ import {
   type PillMode,
   type Trigger,
 } from "../shared/defer";
-import { pillLabel, queuedLabel, stateLabel } from "../shared/format";
+import { byDueAt, deferredTitle, pillLabel, queuedLabel, stateLabel } from "../shared/format";
+import { tickFor, TimerGlyph, useNow } from "./kit";
+import type { LiveQueue } from "./live";
+import { IconSwap } from "./motion";
 import { canObserveAgents, followAgents, type AgentList, type AgentUpdate } from "./agents";
 import { offerComposerDraft, readComposerDraft } from "./handoff";
+import { clearComposerIfUnchanged } from "./host-composer";
 import { DeferPopoverContent } from "./popover";
+import { AGENT_TAG, createDeferComposerItem, readAgentTag, supportsComposerItem } from "./composer-item";
+import { createFormFactor } from "./form-factor";
 import { notifyDeferChanged, onDeferChanged } from "./refresh";
 
 /**
@@ -407,11 +413,67 @@ function createDeferPill(
  * Headless client contribution. Registered from `index.client.tsx`, once per
  * plugin installation in each connected app.
  */
-export function contributeClient(client: PluginClientContext): PluginCleanup {
+export function contributeClient(client: PluginClientContext, live?: LiveQueue): PluginCleanup {
   const store = createPillStore();
+
+  /** The popover, with a way through to every session's queue. */
+  function PopoverContent(props: PluginButtonContentProps) {
+    return <DeferPopoverContent {...props} openQueue={() => client.openScreen({ screenId: "overview" })} />;
+  }
+
+  /**
+   * The pill's icon: a plain clock while nothing waits, then the timer glyph
+   * draining toward the next send, so the pill reads at a glance without its
+   * label. Reads the same store as the label, so the two never disagree.
+   */
+  function PillIcon(props: PluginButtonIconProps) {
+    const agentId = props.context === "agent" ? props.agentId : "";
+    const subscribe = useCallback((listener: () => void) => store.subscribe(listener), []);
+    const read = useCallback(() => store.items(agentId), [agentId]);
+    const items = useSyncExternalStore(subscribe, read, read);
+    const next = items.length === 0 ? undefined : byDueAt(items)[0];
+    const now = useNow(next === undefined ? 60_000 : tickFor([next], Date.now()));
+    return (
+      <IconSwap swapKey={next === undefined ? "idle" : next.state === "sending" ? "sending" : "timer"} size={props.size}>
+        {next === undefined ? (
+          <Icon name="Clock" size={props.size} color={props.color} />
+        ) : (
+          <TimerGlyph item={next} now={now} size={props.size} color={props.color} />
+        )}
+      </IconSwap>
+    );
+  }
+
+  /**
+   * Paseo 0.16 draws Defer inside the composer toolbar instead of as a pill:
+   * one composer item for every composer, so there is nothing to register per
+   * session. The session set is still followed, to tag each live session with
+   * its own id (`AGENT_TAG`), which is how an item learns whose composer it is.
+   *
+   * Except on a phone: there Paseo folds every composer item into the overflow
+   * sheet behind the model button, where Defer is hard to find, so a phone
+   * keeps the pill above the composer and the item draws nothing. "Phone" is
+   * the host's own compact rule (`client/form-factor.ts`), followed live, so a
+   * window resized or rotated across it swaps one for the other: pills are
+   * registered or removed here, and the item hides itself from the same source.
+   */
+  const itemCapable = supportsComposerItem(client);
+  const formFactor = itemCapable ? createFormFactor() : null;
+  /** Whether the composer item, not the pill, is Defer's control right now. */
+  const itemMode = (): boolean => formFactor !== null && !formFactor.compact();
+  /** Sessions this client has already tagged (or tried to), so each is written once. */
+  const tagged = new Set<string>();
+  /** Last-seen metadata tag per session, from the agent stream. */
+  const tags = new Map<string, string | null>();
+
   const DeferPill = createDeferPill(store, openPanelFor, quickDefer);
   /** Live sessions, agentId -> workspaceId. One pill each. */
   const sessions = new Map<string, string>();
+  /**
+   * Every listed session's workspace, closed ones too, for the sidebar's
+   * workspace-row badge (`live.forWorkspace`). Read from the same stream.
+   */
+  const workspaceOf = new Map<string, string>();
   /**
    * beta.1 returns a remover function. The documented descriptor API returns a
    * handle with update/remove. Normalize both while clients roll forward.
@@ -469,6 +531,7 @@ export function contributeClient(client: PluginClientContext): PluginCleanup {
     const text = readComposerDraft(agentId);
     if (text.trim() === "") throw new Error("There is nothing in the prompt box to defer.");
     const { item } = await client.rpc(createDeferred, { agentId, text, trigger });
+    clearComposerIfUnchanged(agentId, text);
     if (!stopped) {
       clearPreviewTimer();
       store.hidePreview(agentId);
@@ -509,10 +572,14 @@ export function contributeClient(client: PluginClientContext): PluginCleanup {
     id?: string;
     workspaceId?: string | null;
     status?: string;
+    metadata?: Readonly<Record<string, unknown>> | null;
   }): { agentId: string; workspaceId: string } | null {
     const agentId = agent.id;
+    if (itemCapable && typeof agentId === "string") tags.set(agentId, readAgentTag(agent.metadata));
     const workspaceId = agent.workspaceId;
     if (typeof agentId !== "string" || agentId === "") return null;
+    if (typeof workspaceId === "string" && workspaceId !== "") workspaceOf.set(agentId, workspaceId);
+    else workspaceOf.delete(agentId);
     // A closed session has no composer to put a pill on.
     if (agent.status === "closed") return null;
     if (typeof workspaceId !== "string" || workspaceId === "") return null;
@@ -520,20 +587,29 @@ export function contributeClient(client: PluginClientContext): PluginCleanup {
   }
 
   function drop(agentId: string): boolean {
+    tags.delete(agentId);
+    workspaceOf.delete(agentId);
     return sessions.delete(agentId);
   }
 
   function applyAgentUpdate(update: AgentUpdate): void {
     if (stopped) return;
     if (update.kind === "remove") {
-      if (drop(update.agentId)) reconcilePills();
+      const removed = drop(update.agentId);
+      live?.placeAgents(workspaceOf);
+      if (removed) reconcilePills();
       return;
     }
     const place = placement(update.agent);
+    live?.placeAgents(workspaceOf);
     if (place === null) {
       // Reaches here for a session that just closed, which must lose its pill.
+      // It keeps its workspace: a message still waits for it there.
       const agentId = update.agent?.id;
-      if (typeof agentId === "string" && drop(agentId)) reconcilePills();
+      if (typeof agentId === "string") {
+        tags.delete(agentId);
+        if (sessions.delete(agentId)) reconcilePills();
+      }
       return;
     }
     // Agents upsert on every status change; only a placement change matters.
@@ -547,6 +623,7 @@ export function contributeClient(client: PluginClientContext): PluginCleanup {
 
   /** Whether this session should be carrying a pill right now. */
   function wanted(agentId: string): boolean {
+    if (itemMode()) return false;
     if (!sessions.has(agentId)) return false;
     return pillMode === "always" || store.items(agentId).length > 0;
   }
@@ -557,11 +634,15 @@ export function contributeClient(client: PluginClientContext): PluginCleanup {
   }
 
   /** The host renders a pill's title as its hover tooltip. */
+  /**
+   * The host shows a pill's title as its tooltip and, on phones, as the title
+   * of the sheet the popover opens in, so it is a short summary rather than
+   * the messages themselves.
+   */
   function titleFor(agentId: string): string {
     const items = store.items(agentId);
     if (items.length === 0) return IDLE_TITLE;
-    if (items.length === 1) return `Deferred: ${items[0].text}`;
-    return `Deferred messages:\n${items.map((item) => `• ${item.text}`).join("\n")}`;
+    return deferredTitle(items);
   }
 
   function normalizeRegistration(value: unknown): PillRegistration {
@@ -573,9 +654,35 @@ export function contributeClient(client: PluginClientContext): PluginCleanup {
     return { remove: () => handle.remove(), update: (patch) => handle.update(patch) };
   }
 
+  /**
+   * Writes `AGENT_TAG` onto every live session that does not carry its own id
+   * yet. Once per session per client, and never for a session that has it, so
+   * a settled host sees no writes at all.
+   */
+  function tagSessions(): void {
+    for (const agentId of sessions.keys()) {
+      if (tags.get(agentId) === agentId || tagged.has(agentId)) continue;
+      tagged.add(agentId);
+      try {
+        const ref = client.paseo.agents.ref(agentId) as unknown as {
+          setMetadata?: (patch: Record<string, string>) => Promise<void>;
+        };
+        void ref.setMetadata?.({ [AGENT_TAG]: agentId })?.catch((error: unknown) => {
+          console.warn("[defer] could not tag a session for the composer control", String(error));
+        });
+      } catch (error) {
+        console.warn("[defer] could not tag a session for the composer control", String(error));
+      }
+    }
+  }
+
   /** One pill per live session, mounted where that session's composer is. */
   function reconcilePills(): void {
     if (stopped) return;
+    // Tagged on a phone too, so the item knows its session the moment the
+    // window widens. With the item in charge `wanted` is false everywhere, so
+    // the loop below takes down any pill a narrower window left registered.
+    if (itemCapable) tagSessions();
     for (const [agentId, entry] of [...registered]) {
       if (wanted(agentId) && sessions.get(agentId) === entry.workspaceId) {
         entry.pill.update?.({ label: labelFor(agentId), title: titleFor(agentId), visible: true });
@@ -607,11 +714,11 @@ export function contributeClient(client: PluginClientContext): PluginCleanup {
           // this popover descriptor instead of opening the full panel as a tab.
           button: {
             title: titleFor(agentId),
-            icon: "Clock",
+            icon: PillIcon,
             label: labelFor(agentId),
             behavior: {
               kind: "popover" as const,
-              Content: DeferPopoverContent,
+              Content: PopoverContent,
             },
           },
         };
@@ -622,11 +729,13 @@ export function contributeClient(client: PluginClientContext): PluginCleanup {
 
   function replaceSessions(listed: AgentList): void {
     sessions.clear();
+    workspaceOf.clear();
     for (const entry of listed.entries) {
       const place = placement(entry.agent ?? {});
       if (place === null) continue;
       sessions.set(place.agentId, place.workspaceId);
     }
+    live?.placeAgents(workspaceOf);
     listedSessions = true;
   }
 
@@ -650,6 +759,7 @@ export function contributeClient(client: PluginClientContext): PluginCleanup {
       const { items, settings } = await client.rpc(listDeferred, {});
       if (stopped) return;
       pillMode = settings.pillMode;
+      live?.publish(items);
       const byAgent = new Map<string, Deferred[]>();
       for (const item of items) {
         if (!isWaiting(item)) continue;
@@ -657,8 +767,10 @@ export function contributeClient(client: PluginClientContext): PluginCleanup {
         if (existing === undefined) byAgent.set(item.agentId, [item]);
         else existing.push(item);
       }
-      store.replaceItems(byAgent);
+      // Marked read before the store announces the change: the composer item
+      // reads the mode on that announcement and must see the saved one.
       readQueue = true;
+      store.replaceItems(byAgent);
       reconcilePills();
     } catch (error) {
       // A failed read must not kill the entrypoint: the interval retries, and
@@ -697,6 +809,29 @@ export function contributeClient(client: PluginClientContext): PluginCleanup {
     () => client.paseo.agents.subscribe(applyAgentUpdate),
   );
 
+  // Only an actual crossing fires this, and it reconciles once, so a resize
+  // can neither register a pill twice nor loop. Before the first queue read
+  // that read reconciles instead, as for the agent stream.
+  const unsubscribeFormFactor =
+    formFactor?.subscribe(() => {
+      if (readQueue) reconcilePills();
+    }) ?? (() => undefined);
+
+  const removeItem = itemCapable && formFactor !== null
+    ? (client as unknown as { addComposerItem(input: { id: string; Component: unknown }): () => void }).addComposerItem({
+        id: "defer",
+        Component: createDeferComposerItem({
+          subscribe: (listener) => store.subscribe(listener),
+          items: (agentId) => store.items(agentId),
+          // Until the saved mode is read, act as "waiting" so a waiting-only user never sees a flash.
+          pillMode: () => (readQueue ? pillMode : "waiting"),
+          openQueue: () => client.openScreen({ screenId: "overview" }),
+          subscribeCompact: (listener) => formFactor.subscribe(listener),
+          compact: () => formFactor.compact(),
+        }),
+      })
+    : null;
+
   const unsubscribeChanges = onDeferChanged(scheduleSync);
   const timer = setInterval(() => void sync(), POLL_MS);
   void sync();
@@ -708,9 +843,14 @@ export function contributeClient(client: PluginClientContext): PluginCleanup {
     clearPreviewTimer();
     unsubscribeChanges();
     unsubscribeAgents();
+    unsubscribeFormFactor();
+    formFactor?.dispose();
+    if (typeof removeItem === "function") removeItem();
     for (const entry of registered.values()) entry.pill.remove();
     registered.clear();
     sessions.clear();
+    workspaceOf.clear();
+    live?.placeAgents(workspaceOf);
     store.hidePreview();
     store.replaceItems(new Map());
   };

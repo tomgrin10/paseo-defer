@@ -1,7 +1,7 @@
 import { build } from "esbuild";
 import { instantiateBundle } from "./check-lib.mjs";
 import { createRequire } from "node:module";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -42,6 +42,15 @@ try {
   const second = reload.manager(); await second.use(reload.api); assert.equal(reload.world.calls.at(-1).data.state, "pending");
   reload.world.items = []; await second.refresh(); assert.deepEqual(reload.world.calls.at(-1).data, { state: "settled" });
 
+  const gone = fixture("gone"); gone.world.items[0].agentId = "gone"; gone.world.items[0].state = "failed";
+  await mkdir(gone.path, { recursive: true });
+  await writeFile(join(gone.path, "timeline-items.json"), JSON.stringify({ version: 1, rows: [{ id: "one", agentId: "gone" }] }));
+  let goneAttempts = 0;
+  const goneApi = { agents: { ref: () => ({ timeline: { append: async () => { goneAttempts++; throw new Error("Unknown agent 'gone'"); } } }) } };
+  const goneManager = gone.manager(); await goneManager.use(goneApi); await goneManager.refresh(); await goneManager.refresh();
+  assert.deepEqual(JSON.parse(await readFile(join(gone.path, "timeline-items.json"), "utf8")).rows, []);
+  assert.equal(goneManager.error, null); assert.ok(goneAttempts <= 1);
+
   const lost = fixture("lost-ack"); lost.world.fail = true; const owner = lost.manager();
   const logs = []; const original = console.error; console.error = text => logs.push(text);
   try { await owner.use(lost.api); await owner.refresh(); } finally { console.error = original; }
@@ -60,7 +69,13 @@ try {
   isolated.world.beforeAppend = row => { if (row.id === "deferred:one") throw new Error("session unavailable"); };
   const isolatedManager = isolated.manager(); await isolatedManager.use(isolated.api);
   assert.ok(isolatedManager.error); assert.ok(isolated.world.calls.some(row => row.id === "deferred:two"));
-  isolated.world.beforeAppend = null; await isolatedManager.refresh(); assert.equal(isolatedManager.error, null);
+  await isolatedManager.refresh();
+  assert.equal(isolated.world.calls.filter(row => row.id === "deferred:one").length, 1, "unchanged errors back off");
+  const realNow = Date.now; const retryAt = realNow();
+  try {
+    Date.now = () => retryAt + 60_001;
+    isolated.world.beforeAppend = null; await isolatedManager.refresh(); assert.equal(isolatedManager.error, null);
+  } finally { Date.now = realNow; }
   assert.equal(isolated.world.calls.filter(row => row.id === "deferred:two").length, 1);
 
   const stopping = fixture("stop-during-append"); let finish, entered;
@@ -78,15 +93,15 @@ try {
   await visibleManager.use(visibility.api); visibility.world.items[0].state = "failed"; assert.deepEqual((await visibleManager.visibleItems()).map(item => item.id), ["one"]);
   visibility.world.items[0].state = "sent"; assert.deepEqual(await visibleManager.visibleItems(), []);
 
-  const clientBuild = await build({ entryPoints: ["client/timeline.tsx"], bundle: true, write: false, format: "cjs", platform: "neutral", external: ["react", "react/jsx-runtime", "react-native", "@getpaseo/plugin/client/react-native", "@getpaseo/plugin/client", "./composer", "./refresh", "zod"] });
-  const slots = []; let cursor = 0; let queue = { items: [], sessionResetsAt: null, usageError: null }; let deleteResult = { ok: true, error: null }; let failure = null; let calls = [];
+  const clientBuild = await build({ entryPoints: ["client/timeline.tsx"], bundle: true, write: false, format: "cjs", platform: "neutral", external: ["react", "react/jsx-runtime", "react-native", "@getpaseo/plugin/client/ui", "@getpaseo/plugin/client", "./composer", "./refresh", "zod"] });
+  const slots = []; let cursor = 0; let queue = { items: [], sessionResetsAt: null, usageError: null }; let deleteResult = { ok: true, error: null }; let failure = null; let calls = []; let updateResult = { item: f.world.items[0], error: null }; let updateGate; const toasts = [];
   const ui = instantiateBundle(clientBuild.outputFiles[0].text, id => {
     if (id === "zod") return require(id);
     if (id === "react/jsx-runtime") return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
     if (id === "react-native") return { Text: "Text", View: "View", Pressable: "Pressable" };
-    if (id === "@getpaseo/plugin/client/react-native") return { Icon: "Icon" };
-    if (id === "react") return { useState: value => { const index = cursor++; if (!(index in slots)) slots[index] = value; return [slots[index], value => { slots[index] = value; }]; } };
-    if (id === "@getpaseo/plugin/client") return { useRpc: contract => async input => { calls.push({ name: contract.name, input }); if (failure) throw new Error(failure); return contract.name === "defer.list" ? queue : deleteResult; } };
+    if (id === "@getpaseo/plugin/client/ui") return { Icon: "Icon", useToast: () => ({ show: text => toasts.push(text), error: text => toasts.push(text) }) };
+    if (id === "react") return { useEffect: () => {}, useRef: value => { const index = cursor++; return slots[index] ??= { current: value }; }, useState: value => { const index = cursor++; if (!(index in slots)) slots[index] = typeof value === "function" ? value() : value; return [slots[index], value => { slots[index] = value; }]; } };
+    if (id === "@getpaseo/plugin/client") return { useRpc: contract => async input => { calls.push({ name: contract.name, input }); if (failure) throw new Error(failure); if (contract.name === "defer.update") { await updateGate; return updateResult; } return contract.name === "defer.list" ? queue : deleteResult; } };
     if (id === "./composer") return { DeferComposer: "Composer", deferStyles: () => ({}) };
     if (id === "./refresh") return { notifyDeferChanged() {} };
     throw new Error(`Unexpected module ${id}`);
@@ -96,23 +111,81 @@ try {
   assert.equal(renderer.kind, "deferred-message"); assert.equal(renderer.version, 1);
   assert.equal(renderer.schema.safeParse({ state: "invalid" }).success, false);
   const render = props => { cursor = 0; return renderer.Component(props); };
+  function* nodes(tree) { if (!tree || typeof tree !== "object") return; yield tree; for (const child of [tree.props?.children].flat(Infinity)) yield* nodes(child); }
   function find(tree, label) { if (!tree || typeof tree !== "object") return null; if (tree.props?.accessibilityLabel === label) return tree; for (const child of [tree.props?.children].flat(Infinity)) { const result = find(child, label); if (result) return result; } return null; }
   const item = { type: "plugin", kind: "deferred-message", version: 1, data: { state: "settled" } };
   const props = { item, theme: { colors: { foreground: "black", surface1: "white", border: "gray" } }, layout: { compact: true } };
   assert.equal(render(props), null);
   props.item = { ...item, data: f.world.calls[0].data };
-  const text = JSON.stringify(render(props)); assert.ok(text.includes("Deferred message")); assert.ok(text.includes("Review this change")); assert.ok(text.includes("when the agent is idle"));
+  const text = JSON.stringify(render(props)); assert.ok(text.includes("Deferred message")); assert.ok(text.includes("Review this change")); assert.ok(text.includes("waits for the agent to finish"), "a due message says it is held for the agent");
+  const later = new Date(Date.now() + 3 * 3600_000).toISOString();
+  props.item = { ...item, data: { ...f.world.calls[0].data, dueAt: later } };
+  const formatBuild = await build({ entryPoints: ["shared/format.ts"], bundle: true, write: false, format: "cjs", platform: "neutral", external: ["zod"] });
+  const { formatClock } = instantiateBundle(formatBuild.outputFiles[0].text, require);
+  const upcoming = JSON.stringify(render(props)); assert.ok(upcoming.includes("in 3h"), "a waiting message shows its countdown");
+  assert.ok(upcoming.includes(formatClock(later)), "a waiting message leads with the clock time it sends at");
   props.item = { ...item, data: { ...f.world.calls[0].data, trigger: { kind: "sessionReset" }, dueAt: null } };
-  assert.ok(JSON.stringify(render(props)).includes("Waiting for session reset"));
+  const reset = render(props); assert.ok(JSON.stringify(reset).includes("At reset")); assert.ok(JSON.stringify(reset).includes("waiting for usage data"));
+  assert.equal(find(reset, "Snooze deferred message by 10 minutes"), null, "a reset trigger has no clock to push back");
   props.agentId = "agent";
   props.item = { ...item, data: { ...f.world.calls[0].data, state: "pending" } };
   queue.items = [{ ...f.world.items[0], id: props.item.data.id, state: "pending", text: "full text".repeat(1000) }];
   let tree = render(props); await find(tree, "Edit deferred message").props.onPress(); await new Promise(resolve => setImmediate(resolve)); tree = render(props);
-  const composer = tree.props.children.find(child => child?.type === "Composer"); assert.equal(composer.props.editing.text, queue.items[0].text); composer.props.onEditingChange(null);
-  failure = "Connection lost"; tree = render(props); find(tree, "Delete deferred message").props.onPress(); await new Promise(resolve => setImmediate(resolve)); assert.ok(JSON.stringify(render(props)).includes("Connection lost"));
-  failure = null; deleteResult = { ok: false, error: "Already sending" }; find(render(props), "Delete deferred message").props.onPress(); await new Promise(resolve => setImmediate(resolve)); assert.ok(JSON.stringify(render(props)).includes("Already sending"));
-  deleteResult = { ok: true, error: null }; find(render(props), "Delete deferred message").props.onPress(); await new Promise(resolve => setImmediate(resolve)); assert.ok(!JSON.stringify(render(props)).includes("Already sending")); assert.deepEqual(calls.at(-1), { name: "defer.delete", input: { id: props.item.data.id } });
-  props.item.data.state = "sending"; assert.equal(find(render(props), "Delete deferred message"), null); assert.equal(find(render(props), "Edit deferred message"), null);
+  const composer = [...nodes(tree)].find(child => child?.type === "Composer"); assert.equal(composer.props.editing.text, queue.items[0].text); composer.props.onEditingChange(null);
+  // A waiting message is cancelled, so it stays in Recent activity; only a failed row is deleted.
+  assert.equal(find(render(props), "Delete deferred message"), null, "a waiting message is cancelled, not deleted");
+  failure = "Connection lost"; tree = render(props); find(tree, "Cancel deferred message").props.onPress(); await new Promise(resolve => setImmediate(resolve)); assert.ok(JSON.stringify(render(props)).includes("Connection lost"));
+  failure = null; deleteResult = { ok: false, error: null }; find(render(props), "Cancel deferred message").props.onPress(); await new Promise(resolve => setImmediate(resolve)); assert.ok(JSON.stringify(render(props)).includes("already being sent"));
+  deleteResult = { ok: true, error: null }; find(render(props), "Cancel deferred message").props.onPress(); await new Promise(resolve => setImmediate(resolve)); assert.ok(!JSON.stringify(render(props)).includes("already being sent")); assert.deepEqual(calls.at(-1), { name: "defer.cancel", input: { id: props.item.data.id } });
+  props.item = { ...item, data: { ...f.world.calls[0].data, state: "failed", error: "The target session is gone." } };
+  const failedCard = render(props); assert.ok(JSON.stringify(failedCard).includes("The target session is gone."), "a failed row says why");
+  for (const label of ["Send deferred message now", "Edit deferred message", "Cancel deferred message", "Snooze deferred message by 10 minutes"]) assert.equal(find(failedCard, label), null);
+  deleteResult = { ok: false, error: "Already sending" }; find(render(props), "Delete deferred message").props.onPress(); await new Promise(resolve => setImmediate(resolve)); assert.ok(JSON.stringify(render(props)).includes("Already sending"));
+  deleteResult = { ok: true, error: null }; find(render(props), "Delete deferred message").props.onPress(); await new Promise(resolve => setImmediate(resolve)); assert.deepEqual(calls.at(-1), { name: "defer.delete", input: { id: props.item.data.id } });
+  // Send again queues the full text (not the capped preview) for now, then clears the failed row.
+  queue.items = [{ ...f.world.items[0], id: props.item.data.id, state: "failed", text: "the whole failed message".repeat(200) }];
+  const beforeResend = calls.length; const resendAt = Date.now();
+  find(render(props), "Send deferred message again").props.onPress(); await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve));
+  const resent = calls.slice(beforeResend);
+  assert.deepEqual(resent.map(call => call.name), ["defer.list", "defer.create", "defer.delete"]);
+  assert.equal(resent[1].input.text, queue.items[0].text, "a resend uses the full queued text");
+  assert.equal(resent[1].input.agentId, "agent"); assert.equal(resent[1].input.trigger.kind, "at");
+  assert.ok(Date.parse(resent[1].input.trigger.iso) >= resendAt);
+  assert.deepEqual(resent[2].input, { id: props.item.data.id });
+  assert.equal(toasts.at(-1), "Sending again when the session is idle");
+  // +10m pushes a due message ten minutes past now, through the ordinary update.
+  props.item = { ...item, data: { ...f.world.calls[0].data, state: "pending" } };
+  const beforeSnooze = Date.now(); find(render(props), "Snooze deferred message by 10 minutes").props.onPress(); await new Promise(resolve => setImmediate(resolve));
+  const snoozed = calls.at(-1); assert.equal(snoozed.name, "defer.update"); assert.deepEqual(Object.keys(snoozed.input).sort(), ["id", "trigger"]); assert.equal(snoozed.input.trigger.kind, "at");
+  assert.ok(Date.parse(snoozed.input.trigger.iso) >= beforeSnooze + 600_000 && Date.parse(snoozed.input.trigger.iso) <= Date.now() + 600_000, "a held message moves to ten minutes from now");
+  assert.ok(toasts.at(-1).startsWith("Moved to"));
+  props.item = { ...item, data: { ...f.world.calls[0].data, state: "pending" } };
+  let releaseUpdate;
+  updateGate = new Promise(resolve => { releaseUpdate = resolve; });
+  const sendButton = find(render(props), "Send deferred message now");
+  const beforeSend = calls.length; const startedAt = Date.now();
+  sendButton.props.onPress(); sendButton.props.onPress();
+  assert.equal(calls.length, beforeSend + 1, "rapid clicks must make only one update");
+  tree = render(props);
+  for (const label of ["Send deferred message now", "Edit deferred message", "Cancel deferred message", "Snooze deferred message by 10 minutes"]) assert.equal(find(tree, label).props.disabled, true);
+  assert.ok(JSON.stringify(tree).includes("Scheduling…"));
+  releaseUpdate(); await new Promise(resolve => setImmediate(resolve)); updateGate = undefined;
+  const sent = calls.at(-1); assert.equal(sent.name, "defer.update");
+  assert.deepEqual(Object.keys(sent.input).sort(), ["id", "trigger"]);
+  assert.equal(sent.input.id, props.item.data.id); assert.equal(sent.input.trigger.kind, "at");
+  assert.ok(Date.parse(sent.input.trigger.iso) >= startedAt && Date.parse(sent.input.trigger.iso) <= Date.now());
+  assert.ok(toasts.at(-1).includes("when the session is idle"));
+  assert.equal(find(render(props), "Send deferred message now").props.disabled, false);
+  updateResult = { item: null, error: "Already sending" };
+  find(render(props), "Send deferred message now").props.onPress(); await new Promise(resolve => setImmediate(resolve));
+  assert.ok(JSON.stringify(render(props)).includes("Already sending"));
+  failure = "Connection lost";
+  find(render(props), "Send deferred message now").props.onPress(); await new Promise(resolve => setImmediate(resolve));
+  assert.ok(JSON.stringify(render(props)).includes("Connection lost")); failure = null;
+  updateResult = { item: f.world.items[0], error: null };
+  find(render(props), "Send deferred message now").props.onPress(); await new Promise(resolve => setImmediate(resolve));
+  assert.ok(!JSON.stringify(render(props)).includes("Connection lost"));
+  props.item.data.state = "sending"; assert.equal(find(render(props), "Send deferred message now"), null); assert.equal(find(render(props), "Cancel deferred message"), null); assert.equal(find(render(props), "Edit deferred message"), null); assert.equal(find(render(props), "Delete deferred message"), null);
   const footerBuild = await build({ entryPoints: ["client/timeline-footer.tsx"], bundle: true, write: false, format: "cjs", platform: "neutral", external: ["react", "react/jsx-runtime", "react-native", "@getpaseo/plugin/client", "@tanstack/react-query", "./timeline", "./refresh", "zod"] });
   let footerQueue = { data: { items: [] }, error: null, refetch: () => {} }; let refreshes = 0;
   const footerUI = instantiateBundle(footerBuild.outputFiles[0].text, id => {
@@ -135,6 +208,24 @@ try {
   const card = footerContribution.Component(footerProps).props.children[0][0]; assert.ok(card.props.item.data.text.length <= 2001);
   footerQueue.error = new Error("Disconnected"); footerQueue.refetch = () => { refreshes++; };
   const failedFooter = footerContribution.Component(footerProps); assert.ok(JSON.stringify(failedFooter).includes("Could not refresh deferred messages")); find(failedFooter, "Retry deferred messages").props.onPress(); assert.equal(refreshes, 1);
+
+  // Defer's own agent tools become one-line chat rows; nothing else is touched.
+  const chatBuild = await build({ entryPoints: ["shared/chat.ts"], bundle: true, write: false, format: "cjs", platform: "neutral", external: ["zod"] });
+  const chat = instantiateBundle(chatBuild.outputFiles[0].text, require);
+  assert.equal(chat.deferToolName("mcp__paseo__defer_schedule_message"), "schedule");
+  assert.equal(chat.deferToolName("paseo.defer_list_messages"), "list");
+  assert.equal(chat.deferToolName("Bash"), null);
+  assert.equal(chat.deferToolName("mcp__other__defer_schedule_messages"), null);
+  const toolOut = value => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
+  const scheduled = chat.toolRow("mcp__paseo__defer_schedule_message", "completed", { type: "unknown", input: { text: "Check the canary", trigger: { kind: "after", ms: 7_200_000 } }, output: toolOut({ id: "x", dueAt: "2026-09-02T16:00:00.000Z", state: "pending" }) }, null);
+  assert.deepEqual([scheduled.tool, scheduled.state, scheduled.dueAt, scheduled.text, scheduled.reset], ["schedule", "done", "2026-09-02T16:00:00.000Z", "Check the canary", false]);
+  assert.equal(chat.ToolRowSchema.safeParse(scheduled).success, true, "a row is valid renderer data");
+  const refused = chat.toolRow("mcp__paseo__defer_schedule_message", "completed", { type: "unknown", input: {}, output: { isError: true, content: [{ type: "text", text: "The target session is gone." }] } }, null);
+  assert.deepEqual([refused.state, refused.error], ["failed", "The target session is gone."]);
+  const listed = chat.toolRow("paseo.defer_list_messages", "completed", { type: "unknown", input: {}, output: toolOut({ items: [{ id: "a", dueAt: null, text: "after reset", state: "pending" }] }) }, null);
+  assert.deepEqual(listed.items, [{ dueAt: null, text: "after reset", state: "pending" }]);
+  assert.equal(chat.toolRow("Bash", "completed", {}, null), null, "other tools are left alone");
+  assert.equal(chat.toolRow("mcp__paseo__defer_schedule_message", "running", {}, null).state, "running");
 
   await manager.stop(); const count = f.world.calls.length; await manager.refresh(); assert.equal(f.world.calls.length, count);
   console.log("  ✓ deferred timeline: stable rows, edits, sending/failure visibility, sent/cancel cleanup, restart and lost-ack recovery, bounded previews, renderer and invisible settled rows");
