@@ -112,6 +112,49 @@ try {
   check(secondWindow.usedPct === null, "a provider that reports no share claims none");
   check(runtime.usageReads.length === 2, "the share comes from the same cached read");
 
+  // Once any server handler or lifecycle hook has supplied Paseo's own API,
+  // background work must reuse that authenticated connection. Opening a second
+  // socket would require the plaintext daemon password all over again.
+  runtime = load();
+  const sdkCalls = [];
+  const paseo = {
+    agents: {
+      list: async () => {
+        sdkCalls.push("agents.list");
+        return { entries: [] };
+      },
+      ref: (agentId) => ({
+        refresh: async () => {
+          sdkCalls.push(`agents.refresh:${agentId}`);
+          return { agent: { workspaceId: "workspace-1" } };
+        },
+        send: async (text) => sdkCalls.push(`agents.send:${agentId}:${text}`),
+      }),
+    },
+    providers: {
+      listUsage: async () => {
+        sdkCalls.push("providers.listUsage");
+        return { providers: [] };
+      },
+    },
+  };
+  runtime.graph.rememberPaseo(paseo);
+  await runtime.graph.withAuthenticatedDaemon(async (client) => {
+    await client.fetchAgents();
+    await client.listProviderUsage();
+    await client.fetchAgent?.("agent-1");
+    await client.sendMessage("agent-1", "later");
+  });
+  check(runtime.options.length === 0, "the authenticated Paseo API avoids a second daemon connection");
+  check(
+    sdkCalls.join("|") ===
+      "agents.list|providers.listUsage|agents.refresh:agent-1|agents.send:agent-1:later",
+    "background reads and delivery use the authenticated Paseo API",
+  );
+  runtime.graph.releasePaseo(paseo);
+  await runtime.graph.withAuthenticatedDaemon(async () => undefined);
+  check(runtime.options.length === 1, "the direct daemon connection remains the startup fallback");
+
   process.env.PASEO_PASSWORD_FILE = "/run/paseo/missing";
   runtime = load();
   await runtime.graph.resolvePassword().then(

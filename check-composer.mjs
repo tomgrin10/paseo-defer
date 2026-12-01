@@ -287,6 +287,7 @@ async function harness({
   usedPct = null,
   composerHost = null,
   failCreate = false,
+  layout = { compact: false, platform: "web" },
 } = {}) {
   const rpc = createRpcLog({ failCreate });
   const created = [];
@@ -324,7 +325,7 @@ async function harness({
 
   Object.assign(props, {
     theme: THEME,
-    styles: graph.deferStyles(THEME, { compact: false, platform: "web" }),
+    styles: graph.deferStyles(THEME, layout),
     agentId: "agent-1",
     resetsAt,
     usedPct,
@@ -374,6 +375,13 @@ try {
   check(
     ui.find("Message to defer")?.type === HOST_TEXT_INPUT,
     "the message field uses the host input so mobile keyboard positioning follows focus",
+  );
+  const compact = await harness({ layout: { compact: true, platform: "android" } });
+  const compactMessage = compact.find("Message to defer");
+  check(compactMessage?.props.scrollEnabled === true, "the compact message field scrolls internally");
+  check(
+    compactMessage?.props.style?.[0]?.maxHeight === 140,
+    "the compact message field stops growing before it displaces the bottom-sheet controls",
   );
 
   // Every timing route is offered up front, including the typed ones.

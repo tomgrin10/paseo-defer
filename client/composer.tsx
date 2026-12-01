@@ -93,6 +93,11 @@ export function deferStyles(theme: PluginTheme, layout: Layout) {
       fontSize: 14,
       lineHeight: 20,
       minHeight: compact ? 76 : 84,
+      // A multiline input otherwise grows with all of its text. In the compact
+      // host bottom sheet that can push the timing controls and Defer button
+      // below the viewport, while the focused input captures the sheet's
+      // scroll gesture. Keep the field bounded and let it own its text scroll.
+      maxHeight: compact ? 140 : 240,
       textAlignVertical: "top" as const,
       outlineWidth: 0,
     },
@@ -407,6 +412,7 @@ export function DeferComposer({
         placeholder="Message to send later…"
         placeholderTextColor={c.foregroundMuted}
         multiline
+        scrollEnabled
         accessibilityLabel="Message to defer"
       />
 

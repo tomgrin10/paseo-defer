@@ -6,11 +6,12 @@ import { join } from "node:path";
 /**
  * Short-lived daemon connections for the server runtime.
  *
- * The engine has no `paseo` handle (only RPC handlers get one) and needs
- * `provider.usage.list`, which the plugin SDK does not expose, so it talks to
- * the daemon directly. Each call opens and closes its own connection: a
- * long-lived reconnecting socket in this subprocess kept the event loop alive
- * and hung Paseo's "Stopping plugin" step, which wedged reload.
+ * A timer does not receive a `paseo` handle directly, so handlers and lifecycle
+ * hooks lend their authenticated API to the engine. Before the first one has
+ * run (notably just after a restart with an existing queue), the engine falls
+ * back to a short-lived daemon connection. A long-lived reconnecting fallback
+ * socket kept the event loop alive and hung Paseo's "Stopping plugin" step, so
+ * every such call still opens and closes its own connection.
  */
 const CONNECT_TIMEOUT_MS = 10_000;
 
@@ -51,6 +52,49 @@ interface DaemonClientModule {
     suppressSendErrors: boolean;
     password?: string;
   }) => DaemonClient;
+}
+
+/** Structural slice of PaseoApi, avoiding a Git-install-time client dependency. */
+interface AuthenticatedPaseo {
+  agents: {
+    list(): ReturnType<DaemonClient["fetchAgents"]>;
+    ref(agentId: string): {
+      refresh(): Promise<{ agent: { workspaceId?: string | null } } | null>;
+      send(text: string, options?: ReturnType<typeof deferralOptions>): Promise<unknown>;
+    };
+  };
+  providers: {
+    listUsage(): ReturnType<DaemonClient["listProviderUsage"]>;
+  };
+}
+
+/**
+ * The plugin host owns this API and has already authenticated its connection.
+ * Remember the latest instance supplied to a handler or lifecycle hook so
+ * timer-driven work can use it without asking the user for a plaintext daemon
+ * password a second time. It is borrowed, never disposed here.
+ */
+let authenticatedPaseo: AuthenticatedPaseo | null = null;
+
+export function rememberPaseo(paseo: AuthenticatedPaseo): void {
+  authenticatedPaseo = paseo;
+}
+
+export function releasePaseo(paseo?: AuthenticatedPaseo): void {
+  if (paseo !== undefined && authenticatedPaseo !== paseo) return;
+  authenticatedPaseo = null;
+}
+
+/** Present the SDK's authenticated API through the small surface the engine uses. */
+function fromPaseo(paseo: AuthenticatedPaseo): DaemonClient {
+  return {
+    connect: async () => undefined,
+    close: async () => undefined,
+    fetchAgents: () => paseo.agents.list(),
+    listProviderUsage: () => paseo.providers.listUsage(),
+    fetchAgent: (agentId) => paseo.agents.ref(agentId).refresh(),
+    sendMessage: (agentId, text, options) => paseo.agents.ref(agentId).send(text, options),
+  };
 }
 
 let daemonClientModule: DaemonClientModule | null = null;
@@ -163,6 +207,16 @@ export async function withDaemon<T>(work: (client: DaemonClient) => Promise<T>):
   }
 }
 
+/**
+ * Prefer Paseo's authenticated host connection for background reads and
+ * delivery. Immediately after a daemon restart there may not have been a hook
+ * or handler yet, so retain the short-lived direct connection as a fallback.
+ */
+export async function withAuthenticatedDaemon<T>(work: (client: DaemonClient) => Promise<T>): Promise<T> {
+  const paseo = authenticatedPaseo;
+  return paseo === null ? withDaemon(work) : work(fromPaseo(paseo));
+}
+
 export type AgentState = "initializing" | "idle" | "running" | "error" | "closed";
 
 /** Current status per agent id. Absent means the daemon no longer knows the agent. */
@@ -227,7 +281,7 @@ let sessionsCache: { at: number; rows: SessionRow[] } | null = null;
 export async function fetchSessions(): Promise<SessionRow[]> {
   const now = Date.now();
   if (sessionsCache !== null && now - sessionsCache.at < SESSIONS_TTL_MS) return sessionsCache.rows;
-  const rows = await withDaemon(readSessions);
+  const rows = await withAuthenticatedDaemon(readSessions);
   sessionsCache = { at: Date.now(), rows };
   return rows;
 }
@@ -295,7 +349,7 @@ export async function fetchSessionWindow(provider: string): Promise<SessionWindo
   const now = Date.now();
   const cached = usageCache.get(provider);
   if (cached !== undefined && now - cached.at < USAGE_TTL_MS) return cached.window;
-  const window = await withDaemon(async (client) => selectWindow(await client.listProviderUsage(), provider));
+  const window = await withAuthenticatedDaemon(async (client) => selectWindow(await client.listProviderUsage(), provider));
   usageCache.set(provider, { at: Date.now(), window });
   return window;
 }
