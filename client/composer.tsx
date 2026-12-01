@@ -16,10 +16,12 @@ import {
   clockPlaceholder,
   describeInstant,
   formatClock,
+  formatDateInput,
   formatDuration,
   formatRelative,
   formatResetLabel,
   parseDuration,
+  parseLocalDateTime,
   parseNextClockTime,
   triggersMatch,
   uses12HourClock,
@@ -30,7 +32,7 @@ import { tabular, withAlpha } from "./theme";
 
 type Layout = PluginHostProps["layout"];
 type Choice = { id: string; label: string; trigger: () => Trigger | null };
-type Controls = { selected: string; clock: string; duration: string };
+type Controls = { selected: string; clock: string; date: string; duration: string };
 type PressState = PressableStateCallbackType & { hovered?: boolean };
 
 const MINUTE = 60_000;
@@ -49,16 +51,16 @@ const PRESETS = [
  * instant the trigger already carries.
  */
 function controlsForTrigger(trigger: Trigger, dueAt: string | null): Controls {
-  if (trigger.kind === "sessionReset") return { selected: "reset", clock: "", duration: "" };
+  if (trigger.kind === "sessionReset") return { selected: "reset", clock: "", date: "", duration: "" };
   if (trigger.kind === "after") {
     const preset = PRESETS.find((candidate) => candidate.ms === trigger.ms);
-    if (preset) return { selected: preset.id, clock: "", duration: "" };
+    if (preset) return { selected: preset.id, clock: "", date: "", duration: "" };
     // A typed wait comes back as the same wait rather than as the clock time it
     // resolved to, so leaving the timing alone cannot re-anchor it.
-    return { selected: "in", clock: "", duration: formatDuration(trigger.ms) };
+    return { selected: "in", clock: "", date: "", duration: formatDuration(trigger.ms) };
   }
   const at = dueAt ?? trigger.iso;
-  return { selected: "at", duration: "", clock: formatClock(at) };
+  return { selected: "at", duration: "", clock: formatClock(at), date: formatDateInput(at) };
 }
 
 function controlsForItem(item: Deferred): Controls {
@@ -181,6 +183,7 @@ export function DeferComposer({
   const [selected, setSelected] = useState("15m");
   const [durationInput, setDurationInput] = useState("");
   const [clockInput, setClockInput] = useState("");
+  const [dateInput, setDateInput] = useState("");
   /** Null means "whichever 9:30 comes first"; a value pins the half of the day. */
   const [meridiem, setMeridiem] = useState<Meridiem | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -205,6 +208,7 @@ export function DeferComposer({
     if (editing === null) {
       setText("");
       setClockInput("");
+      setDateInput("");
       setDurationInput("");
       setMeridiem(null);
       return;
@@ -215,6 +219,7 @@ export function DeferComposer({
     // on its own wait or time; Keep is what is selected.
     setSelected("keep");
     setClockInput(controls.clock);
+    setDateInput(controls.date);
     setDurationInput(controls.duration);
     // The loaded clock text carries its own AM/PM, so nothing needs pinning.
     setMeridiem(null);
@@ -233,6 +238,7 @@ export function DeferComposer({
         const controls = controlsForTrigger(offer.trigger, null);
         setSelected(controls.selected);
         setClockInput(controls.clock);
+        setDateInput(controls.date);
         setDurationInput(controls.duration);
         setMeridiem(null);
       }
@@ -271,13 +277,15 @@ export function DeferComposer({
         id: "at",
         label: "At…",
         trigger: () => {
-          const iso = parseNextClockTime(clockInput, { meridiem, hour12 });
+          const iso = dateInput.trim() === ""
+            ? parseNextClockTime(clockInput, { meridiem, hour12 })
+            : parseLocalDateTime(dateInput, clockInput, { meridiem, hour12 });
           return iso === null ? null : { kind: "at", iso };
         },
       },
       { id: "reset", label: "Session reset", trigger: () => ({ kind: "sessionReset" }) },
     ],
-    [clockInput, durationInput, editing, hour12, meridiem],
+    [clockInput, dateInput, durationInput, editing, hour12, meridiem],
   );
 
   // Resolved as you type, so a wait or a time is confirmed as an actual moment
@@ -285,7 +293,9 @@ export function DeferComposer({
   const kept = (trigger: Trigger, fresh: string) =>
     editing?.dueAt && triggersMatch(trigger, editing) ? editing.dueAt : fresh;
   const waitMs = parseDuration(durationInput);
-  const clockIso = parseNextClockTime(clockInput, { meridiem, hour12 });
+  const clockIso = dateInput.trim() === ""
+    ? parseNextClockTime(clockInput, { meridiem, hour12 })
+    : parseLocalDateTime(dateInput, clockInput, { meridiem, hour12 });
   const preset = PRESETS.find((candidate) => candidate.id === selected);
   let resolution: string;
   if (selected === "keep" && editing !== null) {
@@ -302,7 +312,9 @@ export function DeferComposer({
   } else if (selected === "at") {
     resolution =
       clockIso === null
-        ? `Local time, 24-hour or with am/pm: ${clockPlaceholder(hour12)}.`
+        ? dateInput.trim() === ""
+          ? `Local time, 24-hour or with am/pm: ${clockPlaceholder(hour12)}. Add a date for later days.`
+          : `Use a future date and local time: YYYY-MM-DD, ${clockPlaceholder(hour12)}.`
         : `Sends ${describeInstant(kept({ kind: "at", iso: clockIso }, clockIso))}`;
   } else {
     resolution =
@@ -340,6 +352,7 @@ export function DeferComposer({
       handedOverFromComposer.current = false;
       setText("");
       setClockInput("");
+      setDateInput("");
       setDurationInput("");
       setMeridiem(null);
       setProblem(null);
@@ -365,7 +378,9 @@ export function DeferComposer({
       setProblem(
         selected === "in"
           ? "Enter a wait like 3, 45m or 1h 30m, up to 30 days."
-          : `Enter a time like ${clockPlaceholder(hour12)}.`,
+          : dateInput.trim() === ""
+            ? `Enter a time like ${clockPlaceholder(hour12)}.`
+            : `Enter a future date as YYYY-MM-DD and a time like ${clockPlaceholder(hour12)}.`,
       );
       return;
     }
@@ -447,6 +462,16 @@ export function DeferComposer({
 
       {selected === "at" ? (
         <View style={styles.row}>
+          <TextInput
+            style={[styles.field, { minWidth: 132 }]}
+            value={dateInput}
+            onChangeText={setDateInput}
+            placeholder="YYYY-MM-DD"
+            placeholderTextColor={c.foregroundMuted}
+            autoCapitalize="none"
+            accessibilityLabel="Delivery date"
+            accessibilityHint="Optional. Leave blank for the next matching time."
+          />
           <TextInput
             style={styles.field}
             value={clockInput}

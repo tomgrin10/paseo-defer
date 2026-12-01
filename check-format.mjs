@@ -118,6 +118,38 @@ try {
   check(at("", { hour12: false }) === "null", "an empty time is rejected");
   check(at("soon", { hour12: false }) === "null", "unreadable text is rejected");
 
+  // --- Explicit local dates ---
+  const onDate = (date, clock, options) =>
+    localOf(f.parseLocalDateTime(date, clock, { from, ...options }));
+  check(
+    onDate("2026-09-09", "21:30", { hour12: false }) === "2026-09-09 21:30",
+    "an explicit date can schedule beyond the next 24 hours",
+  );
+  check(
+    onDate("2026-09-09", "9:30 pm", { hour12: true }) === "2026-09-09 21:30",
+    "an explicit date honours a typed half of the day",
+  );
+  check(
+    onDate("2026-09-02", "9:30", { hour12: true }) === "2026-09-02 21:30",
+    "an ambiguous time on today's date takes the remaining half of the day",
+  );
+  check(onDate("2026-09-02", "9:30 am", { hour12: true }) === "null", "a past explicit instant is rejected");
+  check(onDate("2026-02-30", "21:30", { hour12: false }) === "null", "an impossible calendar date is rejected");
+  check(onDate("09/09/2026", "21:30", { hour12: false }) === "null", "an ambiguous date format is rejected");
+  check(
+    f.formatDateInput(new Date(2026, 8, 9, 21, 30).toISOString()) === "2026-09-09",
+    "an absolute instant round-trips through the local date field",
+  );
+  const datedItem = {
+    trigger: { kind: "at", iso: new Date(2026, 8, 9, 21, 30).toISOString() },
+    dueAt: new Date(2026, 8, 9, 21, 30).toISOString(),
+  };
+  check(f.triggersMatch(datedItem.trigger, datedItem), "the same explicit minute keeps an edit anchored");
+  check(
+    !f.triggersMatch({ kind: "at", iso: new Date(2026, 8, 10, 21, 30).toISOString() }, datedItem),
+    "the same clock time on a different date retimes an edit",
+  );
+
   // --- Typed waits ---
   const MINUTE = 60_000;
   const wait = (raw) => f.parseDuration(raw);
