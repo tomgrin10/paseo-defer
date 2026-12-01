@@ -15,6 +15,13 @@ import { join } from "node:path";
  */
 const CONNECT_TIMEOUT_MS = 10_000;
 
+/** The fields of one agent snapshot the plugin reads; every daemon payload carries them. */
+interface AgentLookup {
+  workspaceId?: string | null;
+  status?: string;
+  provider?: string;
+}
+
 export interface DaemonClient {
   connect(): Promise<void>;
   close(): Promise<void>;
@@ -37,7 +44,7 @@ export interface DaemonClient {
       windows?: readonly { id: string; resetsAt?: string | null; usedPct?: number | null }[];
     }[];
   }>;
-  fetchAgent?(agentId: string): Promise<{ agent: { workspaceId?: string | null } } | null>;
+  fetchAgent?(agentId: string): Promise<{ agent: AgentLookup } | null>;
   setWorkspaceLabel?(input: { workspaceId: string; label: { name: string; color: "blue" }; assigned: boolean }): Promise<unknown>;
   sendMessage(agentId: string, text: string, options?: ReturnType<typeof deferralOptions>): Promise<unknown>;
 }
@@ -59,7 +66,7 @@ interface AuthenticatedPaseo {
   agents: {
     list(): ReturnType<DaemonClient["fetchAgents"]>;
     ref(agentId: string): {
-      refresh(): Promise<{ agent: { workspaceId?: string | null } } | null>;
+      refresh(): Promise<{ agent: AgentLookup } | null>;
       send(text: string, options?: ReturnType<typeof deferralOptions>): Promise<unknown>;
     };
   };
@@ -217,17 +224,44 @@ export async function withAuthenticatedDaemon<T>(work: (client: DaemonClient) =>
   return paseo === null ? withDaemon(work) : work(fromPaseo(paseo));
 }
 
-export type AgentState = "initializing" | "idle" | "running" | "error" | "closed";
+/** `unknown`: the daemon could not answer for this agent right now; try again later. */
+export type AgentState = "initializing" | "idle" | "running" | "error" | "closed" | "unknown";
 
-/** Current status per agent id. Absent means the daemon no longer knows the agent. */
-export async function readAgentStates(client: DaemonClient): Promise<Map<string, AgentState>> {
+/**
+ * Current status per agent id. Absent means the daemon no longer knows the agent.
+ *
+ * The agent list is one page (the most recently updated agents, 200 on current
+ * Paseo) and leaves out background agents, so an id missing from it is not yet
+ * gone: each id in `wanted` that the page lacks is looked up on its own, and
+ * only a lookup that answers "no such agent" leaves it absent.
+ */
+export async function readAgentStates(
+  client: DaemonClient,
+  wanted: readonly string[] = [],
+): Promise<Map<string, AgentState>> {
   const payload = await client.fetchAgents();
   const states = new Map<string, AgentState>();
   for (const entry of payload.entries ?? []) {
     const agent = entry.agent;
     if (agent?.id) states.set(agent.id, agent.status as AgentState);
   }
+  for (const agentId of new Set(wanted)) {
+    if (states.has(agentId)) continue;
+    const found = await lookUpAgent(client, agentId);
+    if (found === "unknown") states.set(agentId, "unknown");
+    else if (found !== null) states.set(agentId, (found.status ?? "unknown") as AgentState);
+  }
   return states;
+}
+
+/** One agent by id: its snapshot, null when the daemon has no such agent, or "unknown". */
+async function lookUpAgent(client: DaemonClient, agentId: string): Promise<AgentLookup | null | "unknown"> {
+  if (client.fetchAgent === undefined) return null;
+  try {
+    return (await client.fetchAgent(agentId))?.agent ?? null;
+  } catch {
+    return "unknown";
+  }
 }
 
 export interface SessionRow {
@@ -333,7 +367,15 @@ function normalizeInstant(value: string | null | undefined): string | null {
 /** Get the provider name and return it based on provided agent id */
 export async function getProviderByAgentId(agentId: string | undefined): Promise<string | null> {
   if (agentId === undefined || agentId === "") return null;
-  return (await fetchSessions()).find((s) => s.id === agentId)?.provider ?? null;
+  const listed = (await fetchSessions()).find((s) => s.id === agentId);
+  if (listed !== undefined) return listed.provider;
+  // The session list is one page of recent, foreground agents; look the rest up
+  // on their own before calling them gone. A failed lookup throws, so callers
+  // keep waiting instead of settling a live session's message as gone.
+  const found = await withAuthenticatedDaemon((client) => lookUpAgent(client, agentId));
+  if (found === "unknown") throw new Error("The daemon could not look up this session.");
+  if (found === null || found.status === "closed") return null;
+  return found.provider ?? null;
 }
 
 /**
