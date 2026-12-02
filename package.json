@@ -42,8 +42,8 @@
     "@types/react": "~19.2.0",
     "esbuild": "^0.28.2",
     "paseo-plugin-kit": "github:tomgrin10/paseo-plugin-kit#v0.4.0-beta.0",
-    "react": "19.1.0",
-    "react-native": "0.81.5",
+    "react": "19.1.10",
+    "react-native": "0.81.6",
     "typescript": "^5.9.3",
     "zod": "^4.6.7"
   }
