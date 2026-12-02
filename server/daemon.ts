@@ -6,13 +6,21 @@ import { join } from "node:path";
 /**
  * Short-lived daemon connections for the server runtime.
  *
- * The engine has no `paseo` handle (only RPC handlers get one) and needs
- * `provider.usage.list`, which the plugin SDK does not expose, so it talks to
- * the daemon directly. Each call opens and closes its own connection: a
- * long-lived reconnecting socket in this subprocess kept the event loop alive
- * and hung Paseo's "Stopping plugin" step, which wedged reload.
+ * A timer does not receive a `paseo` handle directly, so handlers and lifecycle
+ * hooks lend their authenticated API to the engine. Before the first one has
+ * run (notably just after a restart with an existing queue), the engine falls
+ * back to a short-lived daemon connection. A long-lived reconnecting fallback
+ * socket kept the event loop alive and hung Paseo's "Stopping plugin" step, so
+ * every such call still opens and closes its own connection.
  */
 const CONNECT_TIMEOUT_MS = 10_000;
+
+/** The fields of one agent snapshot the plugin reads; every daemon payload carries them. */
+interface AgentLookup {
+  workspaceId?: string | null;
+  status?: string;
+  provider?: string;
+}
 
 export interface DaemonClient {
   connect(): Promise<void>;
@@ -36,7 +44,7 @@ export interface DaemonClient {
       windows?: readonly { id: string; resetsAt?: string | null; usedPct?: number | null }[];
     }[];
   }>;
-  fetchAgent?(agentId: string): Promise<{ agent: { workspaceId?: string | null } } | null>;
+  fetchAgent?(agentId: string): Promise<{ agent: AgentLookup } | null>;
   setWorkspaceLabel?(input: { workspaceId: string; label: { name: string; color: "blue" }; assigned: boolean }): Promise<unknown>;
   sendMessage(agentId: string, text: string, options?: ReturnType<typeof deferralOptions>): Promise<unknown>;
 }
@@ -51,6 +59,49 @@ interface DaemonClientModule {
     suppressSendErrors: boolean;
     password?: string;
   }) => DaemonClient;
+}
+
+/** Structural slice of PaseoApi, avoiding a Git-install-time client dependency. */
+interface AuthenticatedPaseo {
+  agents: {
+    list(): ReturnType<DaemonClient["fetchAgents"]>;
+    ref(agentId: string): {
+      refresh(): Promise<{ agent: AgentLookup } | null>;
+      send(text: string, options?: ReturnType<typeof deferralOptions>): Promise<unknown>;
+    };
+  };
+  providers: {
+    listUsage(): ReturnType<DaemonClient["listProviderUsage"]>;
+  };
+}
+
+/**
+ * The plugin host owns this API and has already authenticated its connection.
+ * Remember the latest instance supplied to a handler or lifecycle hook so
+ * timer-driven work can use it without asking the user for a plaintext daemon
+ * password a second time. It is borrowed, never disposed here.
+ */
+let authenticatedPaseo: AuthenticatedPaseo | null = null;
+
+export function rememberPaseo(paseo: AuthenticatedPaseo): void {
+  authenticatedPaseo = paseo;
+}
+
+export function releasePaseo(paseo?: AuthenticatedPaseo): void {
+  if (paseo !== undefined && authenticatedPaseo !== paseo) return;
+  authenticatedPaseo = null;
+}
+
+/** Present the SDK's authenticated API through the small surface the engine uses. */
+function fromPaseo(paseo: AuthenticatedPaseo): DaemonClient {
+  return {
+    connect: async () => undefined,
+    close: async () => undefined,
+    fetchAgents: () => paseo.agents.list(),
+    listProviderUsage: () => paseo.providers.listUsage(),
+    fetchAgent: (agentId) => paseo.agents.ref(agentId).refresh(),
+    sendMessage: (agentId, text, options) => paseo.agents.ref(agentId).send(text, options),
+  };
 }
 
 let daemonClientModule: DaemonClientModule | null = null;
@@ -163,17 +214,54 @@ export async function withDaemon<T>(work: (client: DaemonClient) => Promise<T>):
   }
 }
 
-export type AgentState = "initializing" | "idle" | "running" | "error" | "closed";
+/**
+ * Prefer Paseo's authenticated host connection for background reads and
+ * delivery. Immediately after a daemon restart there may not have been a hook
+ * or handler yet, so retain the short-lived direct connection as a fallback.
+ */
+export async function withAuthenticatedDaemon<T>(work: (client: DaemonClient) => Promise<T>): Promise<T> {
+  const paseo = authenticatedPaseo;
+  return paseo === null ? withDaemon(work) : work(fromPaseo(paseo));
+}
 
-/** Current status per agent id. Absent means the daemon no longer knows the agent. */
-export async function readAgentStates(client: DaemonClient): Promise<Map<string, AgentState>> {
+/** `unknown`: the daemon could not answer for this agent right now; try again later. */
+export type AgentState = "initializing" | "idle" | "running" | "error" | "closed" | "unknown";
+
+/**
+ * Current status per agent id. Absent means the daemon no longer knows the agent.
+ *
+ * The agent list is one page (the most recently updated agents, 200 on current
+ * Paseo) and leaves out background agents, so an id missing from it is not yet
+ * gone: each id in `wanted` that the page lacks is looked up on its own, and
+ * only a lookup that answers "no such agent" leaves it absent.
+ */
+export async function readAgentStates(
+  client: DaemonClient,
+  wanted: readonly string[] = [],
+): Promise<Map<string, AgentState>> {
   const payload = await client.fetchAgents();
   const states = new Map<string, AgentState>();
   for (const entry of payload.entries ?? []) {
     const agent = entry.agent;
     if (agent?.id) states.set(agent.id, agent.status as AgentState);
   }
+  for (const agentId of new Set(wanted)) {
+    if (states.has(agentId)) continue;
+    const found = await lookUpAgent(client, agentId);
+    if (found === "unknown") states.set(agentId, "unknown");
+    else if (found !== null) states.set(agentId, (found.status ?? "unknown") as AgentState);
+  }
   return states;
+}
+
+/** One agent by id: its snapshot, null when the daemon has no such agent, or "unknown". */
+async function lookUpAgent(client: DaemonClient, agentId: string): Promise<AgentLookup | null | "unknown"> {
+  if (client.fetchAgent === undefined) return null;
+  try {
+    return (await client.fetchAgent(agentId))?.agent ?? null;
+  } catch {
+    return "unknown";
+  }
 }
 
 export interface SessionRow {
@@ -227,7 +315,7 @@ let sessionsCache: { at: number; rows: SessionRow[] } | null = null;
 export async function fetchSessions(): Promise<SessionRow[]> {
   const now = Date.now();
   if (sessionsCache !== null && now - sessionsCache.at < SESSIONS_TTL_MS) return sessionsCache.rows;
-  const rows = await withDaemon(readSessions);
+  const rows = await withAuthenticatedDaemon(readSessions);
   sessionsCache = { at: Date.now(), rows };
   return rows;
 }
@@ -279,7 +367,15 @@ function normalizeInstant(value: string | null | undefined): string | null {
 /** Get the provider name and return it based on provided agent id */
 export async function getProviderByAgentId(agentId: string | undefined): Promise<string | null> {
   if (agentId === undefined || agentId === "") return null;
-  return (await fetchSessions()).find((s) => s.id === agentId)?.provider ?? null;
+  const listed = (await fetchSessions()).find((s) => s.id === agentId);
+  if (listed !== undefined) return listed.provider;
+  // The session list is one page of recent, foreground agents; look the rest up
+  // on their own before calling them gone. A failed lookup throws, so callers
+  // keep waiting instead of settling a live session's message as gone.
+  const found = await withAuthenticatedDaemon((client) => lookUpAgent(client, agentId));
+  if (found === "unknown") throw new Error("The daemon could not look up this session.");
+  if (found === null || found.status === "closed") return null;
+  return found.provider ?? null;
 }
 
 /**
@@ -295,7 +391,7 @@ export async function fetchSessionWindow(provider: string): Promise<SessionWindo
   const now = Date.now();
   const cached = usageCache.get(provider);
   if (cached !== undefined && now - cached.at < USAGE_TTL_MS) return cached.window;
-  const window = await withDaemon(async (client) => selectWindow(await client.listProviderUsage(), provider));
+  const window = await withAuthenticatedDaemon(async (client) => selectWindow(await client.listProviderUsage(), provider));
   usageCache.set(provider, { at: Date.now(), window });
   return window;
 }

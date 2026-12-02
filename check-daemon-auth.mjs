@@ -112,6 +112,92 @@ try {
   check(secondWindow.usedPct === null, "a provider that reports no share claims none");
   check(runtime.usageReads.length === 2, "the share comes from the same cached read");
 
+  // Once any server handler or lifecycle hook has supplied Paseo's own API,
+  // background work must reuse that authenticated connection. Opening a second
+  // socket would require the plaintext daemon password all over again.
+  runtime = load();
+  const sdkCalls = [];
+  const paseo = {
+    agents: {
+      list: async () => {
+        sdkCalls.push("agents.list");
+        return { entries: [] };
+      },
+      ref: (agentId) => ({
+        refresh: async () => {
+          sdkCalls.push(`agents.refresh:${agentId}`);
+          return { agent: { workspaceId: "workspace-1" } };
+        },
+        send: async (text) => sdkCalls.push(`agents.send:${agentId}:${text}`),
+      }),
+    },
+    providers: {
+      listUsage: async () => {
+        sdkCalls.push("providers.listUsage");
+        return { providers: [] };
+      },
+    },
+  };
+  runtime.graph.rememberPaseo(paseo);
+  await runtime.graph.withAuthenticatedDaemon(async (client) => {
+    await client.fetchAgents();
+    await client.listProviderUsage();
+    await client.fetchAgent?.("agent-1");
+    await client.sendMessage("agent-1", "later");
+  });
+  check(runtime.options.length === 0, "the authenticated Paseo API avoids a second daemon connection");
+  check(
+    sdkCalls.join("|") ===
+      "agents.list|providers.listUsage|agents.refresh:agent-1|agents.send:agent-1:later",
+    "background reads and delivery use the authenticated Paseo API",
+  );
+  runtime.graph.releasePaseo(paseo);
+  await runtime.graph.withAuthenticatedDaemon(async () => undefined);
+  check(runtime.options.length === 1, "the direct daemon connection remains the startup fallback");
+
+  // The agent list is one page of recent foreground agents. An agent missing
+  // from it is looked up on its own before it is called gone.
+  runtime = load();
+  const lookups = [];
+  const snapshots = {
+    "paged-out": { status: "idle", provider: "provider-b" },
+    retired: { status: "closed", provider: "provider-a" },
+  };
+  const pagedPaseo = {
+    agents: {
+      list: async () => ({ entries: [{ agent: { id: "listed", provider: "provider-a", status: "running" } }] }),
+      ref: (agentId) => ({
+        refresh: async () => {
+          lookups.push(agentId);
+          if (agentId === "flaky") throw new Error("socket closed");
+          return snapshots[agentId] === undefined ? null : { agent: snapshots[agentId] };
+        },
+        send: async () => undefined,
+      }),
+    },
+    providers: { listUsage: async () => ({ providers: [] }) },
+  };
+  runtime.graph.rememberPaseo(pagedPaseo);
+  const states = await runtime.graph.withAuthenticatedDaemon((client) =>
+    runtime.graph.readAgentStates(client, ["listed", "paged-out", "gone", "flaky", "paged-out"]),
+  );
+  check(states.get("listed") === "running", "a listed agent keeps its listed status");
+  check(states.get("paged-out") === "idle", "an agent beyond the listed page is found by its own lookup");
+  check(!states.has("gone"), "only an agent the daemon does not know reads as gone");
+  check(states.get("flaky") === "unknown", "a failed lookup reads as unknown, so delivery waits instead of failing");
+  check(lookups.join("|") === "paged-out|gone|flaky", "listed agents and repeated ids are not looked up again");
+  check(
+    (await runtime.graph.getProviderByAgentId("paged-out")) === "provider-b",
+    "a session beyond the listed page still resolves its provider",
+  );
+  check((await runtime.graph.getProviderByAgentId("retired")) === null, "a closed session has no provider");
+  check((await runtime.graph.getProviderByAgentId("gone")) === null, "an unknown session has no provider");
+  await runtime.graph.getProviderByAgentId("flaky").then(
+    () => failures.push("a failed session lookup must not read as a gone session"),
+    () => undefined,
+  );
+  runtime.graph.releasePaseo(pagedPaseo);
+
   process.env.PASEO_PASSWORD_FILE = "/run/paseo/missing";
   runtime = load();
   await runtime.graph.resolvePassword().then(

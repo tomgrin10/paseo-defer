@@ -5,7 +5,7 @@
 [![Paseo](https://img.shields.io/badge/Paseo-%E2%89%A5%200.14.0-8A63D2?style=for-the-badge)](https://paseo.sh)
 [![License](https://img.shields.io/github/license/tomgrin10/paseo-defer?style=for-the-badge&color=2563eb)](LICENSE)
 
-Queue a message for an agent and send it later: after a delay, at a set time, or when your usage window resets. Every queued message shows the time it goes out, in the composer, in the chat and in one Deferred list. It is only sent once the agent is idle, and the queue survives reloads, restarts and a closed app.
+Queue a message for an agent and send it later: after a delay, at a set date and time, or when your usage window resets. Every queued message shows the time it goes out, in the composer, in the chat and in one Deferred list. It is only sent once the agent is idle, and the queue survives reloads, restarts and a closed app.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/media/defer-hero-light.png">
@@ -22,7 +22,7 @@ paseo plugin install paseo-defer
 
 ## Use
 
-Write your message, then press **Defer**: on Paseo 0.16 it is the clock button in the session's composer toolbar; on a phone (a window under 600px wide) and on older Paseo it is the pill above the message box. Or choose **Defer a message** from ⌘K / Ctrl+K). Defer takes what you typed. On Paseo 0.16 it empties the prompt box once the message is queued (unless you changed the box in the meantime); on older Paseo it copies the text, so clear the prompt box afterwards. Pick `15m`, `1h` or `3h`, **In…** for any wait up to 30 days, **At…** for a local time, or **Session reset**. The line under the options says exactly when it will send. You can also schedule straight from the composer:
+Write your message, then press **Defer**: on Paseo 0.16 it is the clock button in the session's composer toolbar; on a phone (a window under 600px wide) and on older Paseo it is the pill above the message box. Or choose **Defer a message** from ⌘K / Ctrl+K). Defer takes what you typed. On Paseo 0.16 it empties the prompt box once the message is queued (unless you changed the box in the meantime); on older Paseo it copies the text, so clear the prompt box afterwards. Pick `15m`, `1h` or `3h`, **In…** for any wait up to 30 days, **At…** for a local time and optional `YYYY-MM-DD` date, or **Session reset**. Leave the date blank for the next matching time. The line under the options says exactly when it will send. You can also schedule straight from the composer:
 
 ```text
 /defer 2h ship the release notes
@@ -57,7 +57,7 @@ On a phone the popover opens as a bottom sheet and the Deferred screen stacks ea
 
 ## Data and access
 
-Paseo plugins run trusted, unsandboxed code on the daemon host. Queued messages and settings live in `$PASEO_HOME/plugin-data/defer/`. For password-protected daemons, the plugin reads `PASEO_PASSWORD`, then `PASEO_PASSWORD_FILE`, then `~/paseo-hub/secrets/daemon-password`, and never logs or stores it.
+Paseo plugins run trusted, unsandboxed code on the daemon host. Queued messages and settings live in `$PASEO_HOME/plugin-data/defer/`. The scheduler reuses Paseo's authenticated plugin connection, so a password-protected daemon normally needs no extra setup. Before the host has supplied that connection after a restart, the direct fallback reads `PASEO_PASSWORD`, then `PASEO_PASSWORD_FILE`, then `~/paseo-hub/secrets/daemon-password`, and never logs or stores it.
 
 ## Development
 

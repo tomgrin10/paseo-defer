@@ -103,6 +103,15 @@ export function clockPlaceholder(hour12: boolean = uses12HourClock()): string {
   return hour12 ? "9:30 PM" : "21:30";
 }
 
+/** Local calendar date for the explicit-date field, in an unambiguous form. */
+export function formatDateInput(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
 export type Meridiem = "am" | "pm";
 
 export interface ClockOptions {
@@ -115,6 +124,29 @@ export interface ClockOptions {
 
 const CLOCK_PATTERN = /^\s*(\d{1,2})\s*[:.]?\s*(\d{2})?\s*(am?|pm?)?\.?\s*$/i;
 
+interface ParsedClock {
+  hours: number[];
+  minutes: number;
+}
+
+/** Valid local-hour readings, earliest half first when a 12-hour time is ambiguous. */
+function parseClock(raw: string, meridiem: Meridiem | null, hour12: boolean): ParsedClock | null {
+  const match = CLOCK_PATTERN.exec(raw);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = match[2] === undefined ? 0 : Number(match[2]);
+  if (minutes > 59) return null;
+  const typed = match[3] === undefined ? null : match[3][0].toLowerCase() === "a" ? "am" : "pm";
+  const half: Meridiem | null = typed ?? meridiem;
+  if (half !== null) {
+    if (hours < 1 || hours > 12) return null;
+    return { hours: [half === "pm" ? (hours % 12) + 12 : hours % 12], minutes };
+  }
+  if (hours > 23) return null;
+  if (!hour12 || hours < 1 || hours > 12) return { hours: [hours], minutes };
+  return { hours: [...new Set([hours, (hours + 12) % 24])], minutes };
+}
+
 /**
  * Turns "9:30", "0930", "21:30" or "9:30 pm" into the next matching instant in
  * local time, rolling past `from` once that time has gone.
@@ -126,23 +158,11 @@ const CLOCK_PATTERN = /^\s*(\d{1,2})\s*[:.]?\s*(\d{2})?\s*(am?|pm?)?\.?\s*$/i;
  */
 export function parseNextClockTime(raw: string, options: ClockOptions = {}): string | null {
   const { from = new Date(), meridiem = null, hour12 = uses12HourClock() } = options;
-  const match = CLOCK_PATTERN.exec(raw);
-  if (!match) return null;
-  const hours = Number(match[1]);
-  const minutes = match[2] === undefined ? 0 : Number(match[2]);
-  if (minutes > 59) return null;
-  const typed = match[3] === undefined ? null : match[3][0].toLowerCase() === "a" ? "am" : "pm";
-  const half: Meridiem | null = typed ?? meridiem;
-  if (half !== null) {
-    if (hours < 1 || hours > 12) return null;
-    return nextClockInstant(from, half === "pm" ? (hours % 12) + 12 : hours % 12, minutes);
-  }
-  if (hours > 23) return null;
-  const literal = nextClockInstant(from, hours, minutes);
-  if (!hour12 || hours < 1 || hours > 12) return literal;
-  // Ambiguous: take the sooner of the two halves of the day.
-  const other = nextClockInstant(from, (hours + 12) % 24, minutes);
-  return Date.parse(other) < Date.parse(literal) ? other : literal;
+  const clock = parseClock(raw, meridiem, hour12);
+  if (clock === null) return null;
+  return clock.hours
+    .map((hours) => nextClockInstant(from, hours, clock.minutes))
+    .sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
 }
 
 /** The next instant at this local hour and minute, strictly after `from`. */
@@ -151,6 +171,50 @@ function nextClockInstant(from: Date, hours: number, minutes: number): string {
   target.setHours(hours, minutes, 0, 0);
   if (target.getTime() <= from.getTime()) target.setDate(target.getDate() + 1);
   return target.toISOString();
+}
+
+/**
+ * Resolves an explicit local `YYYY-MM-DD` plus the same clock syntax used by
+ * `parseNextClockTime`. A bare 1–12 on an AM/PM device still means the sooner
+ * half of that date that has not passed. Invalid dates, DST gaps and past
+ * instants are rejected rather than silently rolled somewhere else.
+ */
+export function parseLocalDateTime(
+  rawDate: string,
+  rawClock: string,
+  options: ClockOptions = {},
+): string | null {
+  const { from = new Date(), meridiem = null, hour12 = uses12HourClock() } = options;
+  const dateMatch = /^\s*(\d{4})-(\d{2})-(\d{2})\s*$/.exec(rawDate);
+  const clock = parseClock(rawClock, meridiem, hour12);
+  if (dateMatch === null || clock === null) return null;
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]) - 1;
+  const day = Number(dateMatch[3]);
+  const midnight = new Date(0);
+  midnight.setFullYear(year, month, day);
+  midnight.setHours(0, 0, 0, 0);
+  if (
+    midnight.getFullYear() !== year ||
+    midnight.getMonth() !== month ||
+    midnight.getDate() !== day
+  ) return null;
+
+  const candidates = clock.hours
+    .map((hours) => {
+      const target = new Date(midnight);
+      target.setHours(hours, clock.minutes, 0, 0);
+      return target;
+    })
+    .filter((target, index) =>
+      target.getFullYear() === year &&
+      target.getMonth() === month &&
+      target.getDate() === day &&
+      target.getHours() === clock.hours[index] &&
+      target.getMinutes() === clock.minutes &&
+      target.getTime() > from.getTime())
+    .sort((a, b) => a.getTime() - b.getTime());
+  return candidates[0]?.toISOString() ?? null;
 }
 
 const DURATION_PATTERN =
@@ -232,8 +296,12 @@ export function describeTrigger(item: Deferred): string {
 export function triggersMatch(next: Trigger, item: Deferred): boolean {
   if (next.kind !== item.trigger.kind) return false;
   if (next.kind === "after" && item.trigger.kind === "after") return next.ms === item.trigger.ms;
-  // Clock entry only carries hours and minutes, so compare at that resolution.
-  if (next.kind === "at") return item.dueAt !== null && formatClock(next.iso) === formatClock(item.dueAt);
+  // The explicit date field makes the calendar day part of the choice too;
+  // compare absolute instants at the minute precision the controls expose.
+  if (next.kind === "at") {
+    const current = item.dueAt === null ? Number.NaN : Date.parse(item.dueAt);
+    return Math.floor(Date.parse(next.iso) / MINUTE_MS) === Math.floor(current / MINUTE_MS);
+  }
   return true;
 }
 
