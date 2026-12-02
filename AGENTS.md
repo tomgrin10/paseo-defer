@@ -82,12 +82,14 @@ const c = new DaemonClient({ url: "ws://127.0.0.1:6767/ws", clientId: "defer-pro
 await c.connect();
 try {
   const call = (m, i) => c.invokePluginRpc("paseo-defer", m, i);
-  console.log(await call("defer.list", {}));      // sessionResetsAt set, usageError null
+  // The reset is read from the provider of the session named here, so pass any live
+  // session id (`paseo ls`); without one, sessionResetsAt is null by design.
+  console.log(await call("defer.list", { usageAgentId: process.env.PROBE_AGENT_ID }));
   console.log((await call("defer.sessions", {})).sessions.length);
 } finally { await c.close(); }
 ```
 
-`usageError: null` with a real `sessionResetsAt` is the signal that matters: it only works through the host-provided daemon client.
+Run it with `PROBE_AGENT_ID=<a live session id>`. `usageError: null` with a real `sessionResetsAt` is the signal that matters: it only works through the host-provided daemon client.
 
 When testing `defer.create`, target a session that is **not** the one you are working in, use a trigger hours away so nothing is ever delivered, and cancel it afterwards. A delivered test message lands in someone's real conversation.
 
