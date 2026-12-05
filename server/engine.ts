@@ -146,7 +146,8 @@ export async function deliver(due: Deferred[]): Promise<void> {
     for (const item of due) {
       const state = states.get(item.agentId);
       // "closed" only means the runtime is unloaded (e.g. after a daemon
-      // restart); sending a message resumes it, so only a missing agent is gone.
+      // restart); sending a message resumes it. readAgentStates leaves out
+      // archived sessions, so only a missing or archived agent is gone.
       if (state === undefined) {
         await store.update(item.id, {
           state: "failed",

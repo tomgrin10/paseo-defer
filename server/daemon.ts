@@ -20,6 +20,8 @@ interface AgentLookup {
   workspaceId?: string | null;
   status?: string;
   provider?: string;
+  /** Set once the session is archived. An archived session reports `closed` too. */
+  archivedAt?: string | null;
 }
 
 export interface DaemonClient {
@@ -34,6 +36,7 @@ export interface DaemonClient {
         status: string;
         lastUserMessageAt?: string | null;
         updatedAt?: string | null;
+        archivedAt?: string | null;
       };
       project?: { projectName?: string | null; workspaceName?: string | null };
     }[];
@@ -228,7 +231,9 @@ export async function withAuthenticatedDaemon<T>(work: (client: DaemonClient) =>
 export type AgentState = "initializing" | "idle" | "running" | "error" | "closed" | "unknown";
 
 /**
- * Current status per agent id. Absent means the daemon no longer knows the agent.
+ * Current status per agent id. Absent means the session is gone: the daemon no
+ * longer knows it, or it was archived. A `closed` session that is not archived is
+ * only unloaded, and a message resumes it.
  *
  * The agent list is one page (the most recently updated agents, 200 on current
  * Paseo) and leaves out background agents, so an id missing from it is not yet
@@ -241,15 +246,17 @@ export async function readAgentStates(
 ): Promise<Map<string, AgentState>> {
   const payload = await client.fetchAgents();
   const states = new Map<string, AgentState>();
+  const archived = new Set<string>();
   for (const entry of payload.entries ?? []) {
     const agent = entry.agent;
-    if (agent?.id) states.set(agent.id, agent.status as AgentState);
+    if (agent?.id && !agent.archivedAt) states.set(agent.id, agent.status as AgentState);
+    else if (agent?.id) archived.add(agent.id);
   }
   for (const agentId of new Set(wanted)) {
-    if (states.has(agentId)) continue;
+    if (states.has(agentId) || archived.has(agentId)) continue;
     const found = await lookUpAgent(client, agentId);
     if (found === "unknown") states.set(agentId, "unknown");
-    else if (found !== null) states.set(agentId, (found.status ?? "unknown") as AgentState);
+    else if (found !== null && !found.archivedAt) states.set(agentId, (found.status ?? "unknown") as AgentState);
   }
   return states;
 }
@@ -374,8 +381,9 @@ export async function getProviderByAgentId(agentId: string | undefined): Promise
   // keep waiting instead of settling a live session's message as gone.
   const found = await withAuthenticatedDaemon((client) => lookUpAgent(client, agentId));
   if (found === "unknown") throw new Error("The daemon could not look up this session.");
-  // A closed (unloaded) agent still exists and resumes on the next message.
-  if (found === null) return null;
+  // A closed (unloaded) agent still exists and resumes on the next message;
+  // an archived one is gone, although it reports closed as well.
+  if (found === null || found.archivedAt) return null;
   return found.provider ?? null;
 }
 
