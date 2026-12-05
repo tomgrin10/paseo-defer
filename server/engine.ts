@@ -99,6 +99,15 @@ export async function selectDue(pending: Deferred[], now: number): Promise<Defer
   if (resets.length === 0) return due;
 
   for (const item of resets) {
+    // Once the clock passes the window end the item is due whatever a fresh read
+    // says, so read nothing more. It may still wait for its agent to go idle,
+    // and that wait must not keep polling the provider's usage; delivery itself
+    // finds a gone session.
+    const passed = instantOf(item.anchorResetsAt);
+    if (passed !== null && passed <= now) {
+      due.push(item);
+      continue;
+    }
     let currentResetsAt: string | null;
     try {
       // An item already identifies one session, so use that session's provider

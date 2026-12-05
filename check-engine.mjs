@@ -334,8 +334,14 @@ try {
   due = await selectDue([reset(READS[0], "a"), timed("2026-09-02T14:03:00.000Z", "t")], BEFORE);
   check(due.length === 1 && due[0].id === "t", "a timed message due now is still delivered alongside");
 
+  world.usageLookups = [];
+  world.providerLookups = [];
   due = await selectDue([reset(READS[0], "a")], at("2026-09-02T15:50:01.000Z"));
   check(due.length === 1 && due[0].id === "a", "past the window end it goes out");
+  check(
+    world.usageLookups.length === 0 && world.providerLookups.length === 0,
+    "past the window end, waiting for the agent reads no provider usage",
+  );
 
   // An item queued while the window was unreadable adopts the first one it sees.
   world.updates = [];
