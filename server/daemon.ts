@@ -374,7 +374,8 @@ export async function getProviderByAgentId(agentId: string | undefined): Promise
   // keep waiting instead of settling a live session's message as gone.
   const found = await withAuthenticatedDaemon((client) => lookUpAgent(client, agentId));
   if (found === "unknown") throw new Error("The daemon could not look up this session.");
-  if (found === null || found.status === "closed") return null;
+  // A closed (unloaded) agent still exists and resumes on the next message.
+  if (found === null) return null;
   return found.provider ?? null;
 }
 

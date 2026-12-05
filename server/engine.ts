@@ -145,7 +145,9 @@ export async function deliver(due: Deferred[]): Promise<void> {
     const states = await readAgentStates(client, due.map((item) => item.agentId));
     for (const item of due) {
       const state = states.get(item.agentId);
-      if (state === undefined || state === "closed") {
+      // "closed" only means the runtime is unloaded (e.g. after a daemon
+      // restart); sending a message resumes it, so only a missing agent is gone.
+      if (state === undefined) {
         await store.update(item.id, {
           state: "failed",
           error: "The target session is gone.",
@@ -156,7 +158,9 @@ export async function deliver(due: Deferred[]): Promise<void> {
       }
       // Sending into a live turn would steer it instead of arriving as its own
       // message, so wait for the session to settle.
-      if (state !== "idle") continue;
+      // A turn that ended in an error (such as hitting the usage limit) has
+      // settled too, and is exactly what a reset-triggered message resumes.
+      if (state !== "idle" && state !== "error" && state !== "closed") continue;
 
       // Mark before sending so a crash cannot silently re-send the same text.
       // The claim also returns the freshest row, so an edit that landed after

@@ -44,6 +44,7 @@ try {
   const moved=fixture();const stale=structuredClone(moved);world.beforeClaim=()=>{moved.dueAt="2099-01-01T00:00:00.000Z";};await engine.deliver([stale]);assert.equal(world.sent.length,0);assert.equal(moved.state,"pending");
   const edited=fixture();world.beforeClaim=()=>{edited.text="Edited text wins";};await engine.deliver([structuredClone(edited)]);assert.equal(world.sent[0].text,"Edited text wins");
   const busy=fixture();world.states.set("agent","running");await engine.deliver([structuredClone(busy)]);assert.equal(world.sent.length,0);assert.equal(busy.state,"pending");
+  for (const settled of ["error","closed"]) { const item=fixture();world.states.set("agent",settled);await engine.deliver([structuredClone(item)]);assert.equal(world.sent.length,1,settled+" session receives the message");assert.equal(item.state,"sent"); }
   const asked=fixture();await engine.deliver([structuredClone(asked)]);assert.deepEqual(world.wanted,["agent"]);
   const unknown=fixture();world.states.set("agent","unknown");await engine.deliver([structuredClone(unknown)]);assert.equal(world.sent.length,0);assert.equal(unknown.state,"pending");
   const gone=fixture();world.states.delete("agent");await engine.deliver([structuredClone(gone)]);assert.equal(gone.state,"failed");assert.equal(gone.error,"The target session is gone.");

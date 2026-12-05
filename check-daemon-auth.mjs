@@ -190,7 +190,7 @@ try {
     (await runtime.graph.getProviderByAgentId("paged-out")) === "provider-b",
     "a session beyond the listed page still resolves its provider",
   );
-  check((await runtime.graph.getProviderByAgentId("retired")) === null, "a closed session has no provider");
+  check((await runtime.graph.getProviderByAgentId("retired")) === "provider-a", "a closed (unloaded) session keeps its provider");
   check((await runtime.graph.getProviderByAgentId("gone")) === null, "an unknown session has no provider");
   await runtime.graph.getProviderByAgentId("flaky").then(
     () => failures.push("a failed session lookup must not read as a gone session"),
