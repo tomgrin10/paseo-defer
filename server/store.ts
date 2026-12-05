@@ -46,12 +46,17 @@ async function readAll(): Promise<Deferred[]> {
   }
 }
 
+/** Hears every saved queue (`server/attention.ts`); a listener never fails a save. */
+let onWrite: ((items: readonly Deferred[]) => void) | null = null;
+export function observeWrites(listener: ((items: readonly Deferred[]) => void) | null): void { onWrite = listener; }
+
 async function writeAll(items: Deferred[]): Promise<void> {
   await mkdir(dataDir(), { recursive: true });
   const target = filePath();
   const temp = `${target}.${randomUUID()}.tmp`;
   await writeFile(temp, JSON.stringify({ version: 1, items }, null, 2), "utf8");
   await rename(temp, target);
+  try { onWrite?.(items); } catch { /* the save already happened */ }
 }
 
 export const store = {
