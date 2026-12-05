@@ -162,10 +162,16 @@ try {
   const snapshots = {
     "paged-out": { status: "idle", provider: "provider-b" },
     retired: { status: "closed", provider: "provider-a" },
+    archived: { status: "closed", provider: "provider-a", archivedAt: "2026-12-01T08:00:00Z" },
   };
   const pagedPaseo = {
     agents: {
-      list: async () => ({ entries: [{ agent: { id: "listed", provider: "provider-a", status: "running" } }] }),
+      list: async () => ({
+        entries: [
+          { agent: { id: "listed", provider: "provider-a", status: "running" } },
+          { agent: { id: "listed-archived", provider: "provider-a", status: "closed", archivedAt: "2026-12-01T08:00:00Z" } },
+        ],
+      }),
       ref: (agentId) => ({
         refresh: async () => {
           lookups.push(agentId);
@@ -179,18 +185,25 @@ try {
   };
   runtime.graph.rememberPaseo(pagedPaseo);
   const states = await runtime.graph.withAuthenticatedDaemon((client) =>
-    runtime.graph.readAgentStates(client, ["listed", "paged-out", "gone", "flaky", "paged-out"]),
+    runtime.graph.readAgentStates(client, ["listed", "paged-out", "gone", "flaky", "paged-out", "retired", "archived", "listed-archived"]),
   );
   check(states.get("listed") === "running", "a listed agent keeps its listed status");
   check(states.get("paged-out") === "idle", "an agent beyond the listed page is found by its own lookup");
   check(!states.has("gone"), "only an agent the daemon does not know reads as gone");
   check(states.get("flaky") === "unknown", "a failed lookup reads as unknown, so delivery waits instead of failing");
-  check(lookups.join("|") === "paged-out|gone|flaky", "listed agents and repeated ids are not looked up again");
+  check(states.get("retired") === "closed", "an unloaded session stays deliverable");
+  check(!states.has("archived"), "an archived session reads as gone, although it reports closed");
+  check(!states.has("listed-archived"), "an archived session on the listed page reads as gone");
+  check(
+    lookups.join("|") === "paged-out|gone|flaky|retired|archived",
+    "listed agents, listed archived agents and repeated ids are not looked up again",
+  );
   check(
     (await runtime.graph.getProviderByAgentId("paged-out")) === "provider-b",
     "a session beyond the listed page still resolves its provider",
   );
-  check((await runtime.graph.getProviderByAgentId("retired")) === null, "a closed session has no provider");
+  check((await runtime.graph.getProviderByAgentId("retired")) === "provider-a", "a closed (unloaded) session keeps its provider");
+  check((await runtime.graph.getProviderByAgentId("archived")) === null, "an archived session has no provider");
   check((await runtime.graph.getProviderByAgentId("gone")) === null, "an unknown session has no provider");
   await runtime.graph.getProviderByAgentId("flaky").then(
     () => failures.push("a failed session lookup must not read as a gone session"),
