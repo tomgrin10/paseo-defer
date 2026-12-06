@@ -54,7 +54,7 @@ On a phone the popover opens as a bottom sheet and the Deferred screen stacks ea
 - **Session reset** follows your provider's rolling usage window (Claude's 5-hour window, Codex's session) and sends when it rolls over. The option shows when the window resets and how much of it is used.
 - **Send now** moves the time to now. It still waits for the agent to be idle.
 - If the plugin stops while sending, the message is marked **Not sent** rather than retried, so it can never arrive twice. **Send again** is your call.
-- With Follow-up installed, a message that wasn't sent also shows in Follow-up's Needs you, with a **Dismiss** button. Defer's own card and list stay as they are, with or without Follow-up.
+- With Follow-up installed, a message that wasn't sent also shows in Follow-up's Needs you, with a **Dismiss** button. The row quotes the message's first words and when it was due, so two rows about the same session read differently. Defer's own card and list stay as they are, with or without Follow-up.
 
 ## Data and access
 
