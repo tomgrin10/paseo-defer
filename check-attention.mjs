@@ -27,9 +27,30 @@ const settle = () => new Promise(r => setTimeout(r, 40));
 {
   const items = m.deferAttentionItems([item(), item({ id: "m2", state: "pending", error: null }), item({ id: "m3", state: "sent", error: null })]);
   assert.equal(items.length, 1);
-  assert.deepEqual(items[0], { key: "msg:m1", agentId: "agent-a", title: "Deferred message not sent", detail: "The target session is gone.", severity: "warning",
+  assert.deepEqual(items[0], { key: "msg:m1", agentId: "agent-a", title: "Deferred message not sent", detail: "“invented message” · The target session is gone.", severity: "warning",
     action: { label: "Dismiss", plugin: "paseo-defer", rpc: "defer.delete", input: { id: "m1" } } });
   assert.equal("workspaceId" in items[0], false);
+}
+
+// The row says which message it was (its first words, short) and when it was due, so two rows can be told apart.
+{
+  const due = "2026-01-01T14:05:00Z";
+  const [a, b] = m.deferAttentionItems([
+    item({ id: "m1", text: "Rerun the flaky checkout tests and post the numbers in the thread when they finish", dueAt: due }),
+    item({ id: "m2", text: "  Check\n the   deploy  ", dueAt: null }),
+  ], { now: Date.parse("2026-01-01T15:00:00Z"), hour12: false });
+  const clock = m.formatDueClock(due, Date.parse("2026-01-01T15:00:00Z"), false);
+  assert.equal(a.detail, `“Rerun the flaky checkout tests and post…” · due ${clock} · The target session is gone.`);
+  assert.equal(b.detail, "“Check the deploy” · The target session is gone.", "whitespace folds; no due time, no due part");
+  assert.notEqual(a.detail, b.detail);
+  assert.ok(a.detail.length <= 240);
+  // A due time on another day names the day.
+  const other = m.formatDueClock("2025-12-30T09:00:00Z", Date.parse("2026-01-01T15:00:00Z"), false);
+  assert.match(other, /\d/);
+  assert.notEqual(other, m.formatDueClock("2025-12-30T09:00:00Z", Date.parse("2025-12-30T10:00:00Z"), false), "today's shows only the clock");
+  // A very long error still fits the 240-character detail.
+  const [c] = m.deferAttentionItems([item({ error: "x".repeat(400) })]);
+  assert.ok(c.detail.length <= 240);
 }
 
 /** A stand-in Follow-up on a stand-in connection. */
