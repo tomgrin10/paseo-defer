@@ -27,11 +27,12 @@ import { dataDir, observeWrites, store } from "./server/store";
 import { defaultCaller, deferAttention } from "./server/attention";
 import { WorkspaceLabels } from "./server/labels";
 import { DeferredTimeline } from "./server/timeline";
+import { settleGoneTarget } from "./server/settle-gone";
 import { lifecycle } from "./shared/lifecycle";
 
 export default function contribute(server: PluginServerContext) {
   const labels = new WorkspaceLabels(dataDir(), () => store.list(), withDaemon);
-  const timeline = new DeferredTimeline(dataDir(), () => store.list());
+  const timeline = new DeferredTimeline(dataDir(), () => store.list(), settleGoneTarget);
   const usePaseo = (paseo: PluginHandlerContext["paseo"]) => {
     rememberPaseo(paseo);
     return timeline.use(paseo);

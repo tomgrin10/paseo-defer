@@ -176,6 +176,8 @@ try {
         refresh: async () => {
           lookups.push(agentId);
           if (agentId === "flaky") throw new Error("socket closed");
+          if (agentId === "removed") throw new Error(`Unknown agent '${agentId}'`);
+          if (agentId === "deleted") throw new Error("Agent not found");
           return snapshots[agentId] === undefined ? null : { agent: snapshots[agentId] };
         },
         send: async () => undefined,
@@ -185,8 +187,9 @@ try {
   };
   runtime.graph.rememberPaseo(pagedPaseo);
   const states = await runtime.graph.withAuthenticatedDaemon((client) =>
-    runtime.graph.readAgentStates(client, ["listed", "paged-out", "gone", "flaky", "paged-out", "retired", "archived", "listed-archived"]),
+    runtime.graph.readAgentStates(client, ["listed", "paged-out", "gone", "flaky", "paged-out", "retired", "archived", "listed-archived", "removed", "deleted"]),
   );
+  check(!states.has("removed") && !states.has("deleted"), "a lookup that throws \"no such agent\", however worded, reads as gone, not unknown");
   check(states.get("listed") === "running", "a listed agent keeps its listed status");
   check(states.get("paged-out") === "idle", "an agent beyond the listed page is found by its own lookup");
   check(!states.has("gone"), "only an agent the daemon does not know reads as gone");
@@ -195,7 +198,7 @@ try {
   check(!states.has("archived"), "an archived session reads as gone, although it reports closed");
   check(!states.has("listed-archived"), "an archived session on the listed page reads as gone");
   check(
-    lookups.join("|") === "paged-out|gone|flaky|retired|archived",
+    lookups.join("|") === "paged-out|gone|flaky|retired|archived|removed|deleted",
     "listed agents, listed archived agents and repeated ids are not looked up again",
   );
   check(
@@ -205,6 +208,15 @@ try {
   check((await runtime.graph.getProviderByAgentId("retired")) === "provider-a", "a closed (unloaded) session keeps its provider");
   check((await runtime.graph.getProviderByAgentId("archived")) === null, "an archived session has no provider");
   check((await runtime.graph.getProviderByAgentId("gone")) === null, "an unknown session has no provider");
+  check((await runtime.graph.getProviderByAgentId("removed")) === null, "a session the daemon calls unknown has no provider");
+  check((await runtime.graph.isAgentGone("removed")) === true, "a session the daemon calls unknown is gone");
+  check((await runtime.graph.isAgentGone("archived")) === true, "an archived session is gone");
+  check((await runtime.graph.isAgentGone("retired")) === false, "an unloaded session is not gone");
+  check((await runtime.graph.isAgentGone("listed")) === false, "a listed session is not gone");
+  await runtime.graph.isAgentGone("flaky").then(
+    () => failures.push("a failed lookup must not answer whether a session is gone"),
+    () => undefined,
+  );
   await runtime.graph.getProviderByAgentId("flaky").then(
     () => failures.push("a failed session lookup must not read as a gone session"),
     () => undefined,

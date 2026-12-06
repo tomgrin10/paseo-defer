@@ -9,6 +9,7 @@ import {
   withAuthenticatedDaemon,
 } from "./daemon";
 import { lifecycle } from "../shared/lifecycle";
+import { TARGET_GONE, isTargetGoneError } from "./target-gone";
 import type { Deferred, Trigger } from "../shared/defer";
 
 const TICK_MS = 15_000;
@@ -116,7 +117,7 @@ export async function selectDue(pending: Deferred[], now: number): Promise<Defer
       if (provider === null) {
         const { reason } = await store.updatePending(item.id, {
           state: "failed",
-          error: "The target session is gone.",
+          error: TARGET_GONE,
           settledAt: new Date().toISOString(),
         });
         if (reason === null) {
@@ -160,7 +161,7 @@ export async function deliver(due: Deferred[]): Promise<void> {
       if (state === undefined) {
         await store.update(item.id, {
           state: "failed",
-          error: "The target session is gone.",
+          error: TARGET_GONE,
           settledAt: new Date().toISOString(),
         });
         console.log(`[defer] ${item.id} failed: target session ${item.agentId} is gone`);
@@ -193,9 +194,10 @@ export async function deliver(due: Deferred[]): Promise<void> {
         });
         console.log(`[defer] delivered ${item.id} to ${item.agentId}`);
       } catch (error) {
+        // However the daemon words "no such agent", the message fails with one plain reason.
         await store.update(item.id, {
           state: "failed",
-          error: error instanceof Error ? error.message : String(error),
+          error: isTargetGoneError(error) ? TARGET_GONE : error instanceof Error ? error.message : String(error),
           settledAt: new Date().toISOString(),
         });
         console.error(`[defer] failed to deliver ${item.id}`, String(error));

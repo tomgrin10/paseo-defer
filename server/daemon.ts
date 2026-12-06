@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import type { deferralOptions } from "./metadata";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isTargetGoneError } from "./target-gone";
 
 /**
  * Short-lived daemon connections for the server runtime.
@@ -261,13 +262,17 @@ export async function readAgentStates(
   return states;
 }
 
-/** One agent by id: its snapshot, null when the daemon has no such agent, or "unknown". */
+/**
+ * One agent by id: its snapshot, null when the daemon has no such agent, or "unknown".
+ * An error that says the agent doesn't exist is an answer (null), not a failure to
+ * ask: read as "unknown" it kept a gone session's message waiting forever.
+ */
 async function lookUpAgent(client: DaemonClient, agentId: string): Promise<AgentLookup | null | "unknown"> {
   if (client.fetchAgent === undefined) return null;
   try {
     return (await client.fetchAgent(agentId))?.agent ?? null;
-  } catch {
-    return "unknown";
+  } catch (error) {
+    return isTargetGoneError(error) ? null : "unknown";
   }
 }
 
@@ -385,6 +390,17 @@ export async function getProviderByAgentId(agentId: string | undefined): Promise
   // an archived one is gone, although it reports closed as well.
   if (found === null || found.archivedAt) return null;
   return found.provider ?? null;
+}
+
+/**
+ * Whether the session is gone: the daemon doesn't know it, or it was archived.
+ * A closed (unloaded) session still exists. Throws when the daemon can't answer.
+ */
+export async function isAgentGone(agentId: string): Promise<boolean> {
+  if ((await fetchSessions()).some((s) => s.id === agentId)) return false;
+  const found = await withAuthenticatedDaemon((client) => lookUpAgent(client, agentId));
+  if (found === "unknown") throw new Error("The daemon could not look up this session.");
+  return found === null || Boolean(found.archivedAt);
 }
 
 /**

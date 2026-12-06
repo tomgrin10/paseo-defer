@@ -16,7 +16,7 @@ const stubs = {
     updatePending: async (id, patch) => { const w = globalThis.__deferDelivery; await w.beforeClaim?.(); const item = w.items.find(i => i.id === id); if (!item || item.state !== 'pending') return {item:null,reason:'settled'}; Object.assign(item,patch);return {item:structuredClone(item),reason:null}; }
   };`,
   "./daemon": `export const readAgentStates = async (client, wanted) => { globalThis.__deferDelivery.wanted = wanted; return globalThis.__deferDelivery.states; };
-    export const withAuthenticatedDaemon = async work => work({sendMessage:async (agentId,text,options) => {const w=globalThis.__deferDelivery;w.sent.push({agentId,text,options});if(w.fail)throw new Error('send failed');}});
+    export const withAuthenticatedDaemon = async work => work({sendMessage:async (agentId,text,options) => {const w=globalThis.__deferDelivery;w.sent.push({agentId,text,options});if(w.fail)throw new Error(w.fail===true?'send failed':w.fail);}});
     export const clearCaches = () => {}; export const fetchSessionResetsAt = async () => null; export const getProviderByAgentId = async () => 'codex';`,
   "../shared/lifecycle": `export const lifecycle=globalThis.__deferDelivery.lifecycle;`,
 };
@@ -49,8 +49,41 @@ try {
   const unknown=fixture();world.states.set("agent","unknown");await engine.deliver([structuredClone(unknown)]);assert.equal(world.sent.length,0);assert.equal(unknown.state,"pending");
   const gone=fixture();world.states.delete("agent");await engine.deliver([structuredClone(gone)]);assert.equal(gone.state,"failed");assert.equal(gone.error,"The target session is gone.");
   const failed=fixture();world.fail=true;await engine.deliver([structuredClone(failed)]);assert.equal(failed.state,"failed");
+  for (const wording of ["Unknown agent 'agent'","Agent not found: agent","Agent agent is archived"]) {
+    const vanished=fixture();world.fail=wording;await engine.deliver([structuredClone(vanished)]);
+    assert.equal(vanished.state,"failed");assert.equal(vanished.error,"The target session is gone.",`"${wording}" settles with the one plain reason`);
+  }
   console.log("  ✓ delivery: original text plus deferral metadata for every trigger, cancellation and reschedule races, fresh text, busy-session wait, per-agent lookups for due items, an unanswered lookup that waits, a gone session and failed-send settlement");
 } finally { await world.lifecycle.teardown?.(); delete globalThis.__deferDelivery; }
+
+// settleGoneTarget: only a session the daemon confirms gone settles, and only that session's waiting messages.
+{
+  const w = { items: [], gone: new Map() };
+  globalThis.__deferGone = w;
+  const goneStubs = {
+    "./store": `export const store = { list: async () => structuredClone(globalThis.__deferGone.items),
+      updatePending: async (id, patch) => { const item = globalThis.__deferGone.items.find(i => i.id === id); if (!item || item.state !== 'pending') return {item:null,reason:'settled'}; Object.assign(item, patch); return {item:structuredClone(item),reason:null}; } };`,
+    "./daemon": `export const isAgentGone = async id => { const g = globalThis.__deferGone.gone.get(id); if (g === undefined) throw new Error('could not ask'); return g; };`,
+  };
+  const goneBuild = await build({ entryPoints: ["server/settle-gone.ts"], bundle: true, write: false, format: "cjs", platform: "node", plugins: [{ name: "gone-stubs", setup(b) {
+    b.onResolve({filter:/^\.\/(store|daemon)$/}, args => ({path:args.path,namespace:"stub"}));
+    b.onLoad({filter:/.*/,namespace:"stub"}, args => ({contents:goneStubs[args.path],loader:"js"}));
+  } }] });
+  const { settleGoneTarget } = instantiateBundle(goneBuild.outputFiles[0].text, require);
+  const row = (id, agentId, state = "pending") => ({ id, agentId, state, error: null, settledAt: null });
+  w.items = [row("a1", "removed-agent"), row("a2", "removed-agent"), row("a3", "removed-agent", "sent"), row("b1", "other-agent")];
+  w.gone.set("removed-agent", true).set("other-agent", false);
+  const log = console.log; console.log = () => {};
+  try {
+    assert.equal(await settleGoneTarget("removed-agent"), true);
+    assert.deepEqual(w.items.map(i => i.state), ["failed", "failed", "sent", "pending"]);
+    assert.ok(w.items.slice(0, 2).every(i => i.error === "The target session is gone." && i.settledAt));
+    assert.equal(await settleGoneTarget("other-agent"), false, "a session that still exists keeps its messages");
+    assert.equal(w.items[3].state, "pending");
+    await assert.rejects(settleGoneTarget("unanswered-agent"), "a lookup that can't answer throws, so the caller backs off");
+  } finally { console.log = log; delete globalThis.__deferGone; }
+  console.log("  ✓ gone target: settles only a confirmed-gone session's waiting messages, with one plain reason");
+}
 
 const isolatedHome = await mkdtemp(join(tmpdir(), "defer-delete-check-"));
 const previousHome = process.env.PASEO_HOME;
