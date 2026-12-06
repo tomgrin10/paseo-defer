@@ -23,7 +23,8 @@ import {
 } from "./server/daemon";
 import { createDeferredItem, updateDeferredItem } from "./server/queue";
 import { settings } from "./server/settings";
-import { dataDir, store } from "./server/store";
+import { dataDir, observeWrites, store } from "./server/store";
+import { defaultCaller, deferAttention } from "./server/attention";
 import { WorkspaceLabels } from "./server/labels";
 import { DeferredTimeline } from "./server/timeline";
 import { lifecycle } from "./shared/lifecycle";
@@ -39,6 +40,10 @@ export default function contribute(server: PluginServerContext) {
     void labels.refresh();
     await usePaseo(paseo);
   });
+  // A message that wasn't sent also shows in Follow-up's Needs you when Follow-up is there; nothing else changes.
+  const attention = deferAttention(defaultCaller(withDaemon as never));
+  observeWrites(items => attention.observe(items));
+  void store.list().then(items => attention.observe(items), () => undefined);
   lifecycle.refreshLabels = () => labels.refresh();
   lifecycle.refreshTimeline = () => timeline.refresh();
   const removeStarted = server.on("agent.turn_started", (_, { paseo }) => usePaseo(paseo));
@@ -120,6 +125,8 @@ export default function contribute(server: PluginServerContext) {
   });
 
   return async () => {
+    observeWrites(null);
+    attention.stop();
     stopDisplayFeed();
     const teardown = lifecycle.teardown;
     lifecycle.teardown = null;

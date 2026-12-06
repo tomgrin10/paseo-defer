@@ -1,4 +1,4 @@
-// Vendored from paseo-plugin-kit v0.4.0-beta.0 (settings-feed-server/index.ts). Do not edit; change the kit and run `paseo-kit vendor settings-feed-server <dir>`.
+// Vendored from paseo-plugin-kit v0.4.0 (settings-feed-server/index.ts). Do not edit; change the kit and run `paseo-kit vendor settings-feed-server <dir>`.
 /** Bridge the host's settings notifications to plugin subscriptions, without a polling timer. */
 type Push = (document: unknown) => Promise<void>;
 type Context = { push: Push; signal: AbortSignal };

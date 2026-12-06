@@ -1,4 +1,4 @@
-// Vendored from paseo-plugin-kit v0.4.0-beta.0 (settings-feed-client/index.ts). Do not edit; change the kit and run `paseo-kit vendor settings-feed-client <dir>`.
+// Vendored from paseo-plugin-kit v0.4.0 (settings-feed-client/index.ts). Do not edit; change the kit and run `paseo-kit vendor settings-feed-client <dir>`.
 /** Push settings on current hosts; read once a minute while a feed is unavailable. */
 type Handle = (() => void) & { ready?: Promise<unknown> };
 type Clock = Pick<typeof globalThis, "setTimeout" | "clearTimeout" | "setInterval" | "clearInterval">;
