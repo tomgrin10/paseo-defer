@@ -21,7 +21,7 @@ function fixture(name) {
     await world.beforeAppend?.(row);
     if (world.fail) throw new Error("private daemon details");
   } } }) } };
-  const manager = () => { const m = new DeferredTimeline(path, async () => structuredClone(world.items)); managers.push(m); return m; };
+  const manager = onTargetGone => { const m = new DeferredTimeline(path, async () => structuredClone(world.items), onTargetGone); managers.push(m); return m; };
   return { path, world, api, manager };
 }
 try {
@@ -50,6 +50,41 @@ try {
   const goneManager = gone.manager(); await goneManager.use(goneApi); await goneManager.refresh(); await goneManager.refresh();
   assert.deepEqual(JSON.parse(await readFile(join(gone.path, "timeline-items.json"), "utf8")).rows, []);
   assert.equal(goneManager.error, null); assert.ok(goneAttempts <= 1);
+
+  // A *pending* message whose session the daemon no longer knows: the append throws "Unknown agent" from requireAgent.
+  // It used to drop the row, re-add it on the next refresh (the message still waited) and append again, forever.
+  const unknown = fixture("unknown-pending"); unknown.world.items[0].agentId = "removed-agent";
+  let unknownAppends = 0; const asked = [];
+  const unknownApi = { agents: { ref: id => ({ timeline: { append: async () => { unknownAppends++; throw new Error(`Unknown agent '${id}'`); } } }) } };
+  const unknownManager = unknown.manager(async agentId => { asked.push(agentId); unknown.world.items[0].state = "failed"; return true; });
+  await unknownManager.use(unknownApi);
+  for (let i = 0; i < 5; i++) await unknownManager.refresh();
+  assert.deepEqual(asked, ["removed-agent"], "a gone-shaped error asks once whether the session is gone");
+  assert.equal(unknownAppends, 1, "a gone target is never appended to again");
+  assert.equal(unknown.world.items[0].state, "failed");
+  assert.deepEqual(JSON.parse(await readFile(join(unknown.path, "timeline-items.json"), "utf8")).rows, []);
+  assert.equal(unknownManager.error, null);
+
+  // "Unknown agent" from a session that still exists (unloaded): not gone, so it waits, backing off instead of a hot loop.
+  // A transient error backs off the same way: 1 min, then 2, 4 ... never a fixed interval.
+  for (const [name, message, exists] of [["unloaded", "Unknown agent 'sleeping-agent'", true], ["transient", "socket hang up", null]]) {
+    const w = fixture(`backoff-${name}`); w.world.items[0].agentId = "sleeping-agent";
+    let appends = 0; let lookups = 0;
+    const api = { agents: { ref: () => ({ timeline: { append: async () => { appends++; throw new Error(message); } } }) } };
+    const m = w.manager(async () => { lookups++; return !exists; });
+    const realNow = Date.now; let now = realNow(); Date.now = () => now;
+    const original = console.error; console.error = () => {};
+    try {
+      await m.use(api); assert.equal(appends, 1);
+      const at = async (ms, expected) => { now += ms; await m.refresh(); assert.equal(appends, expected, `${name}: ${appends} appends after +${ms} ms`); };
+      await at(15_000, 1); await at(45_001, 2);              // first wait: one minute
+      await at(60_000, 2); await at(60_001, 3);              // then two
+      await at(120_000, 3); await at(120_001, 4);            // then four
+      assert.equal(w.world.items[0].state, "pending", `${name}: a session that may still exist keeps its message`);
+      if (exists === null) assert.equal(lookups, 0, "a transient error is not a reason to look the session up");
+      w.world.items[0].text = "Changed while waiting"; now += 1; await m.refresh(); assert.equal(appends, 5, "an edit retries at once");
+    } finally { Date.now = realNow; console.error = original; }
+  }
 
   const lost = fixture("lost-ack"); lost.world.fail = true; const owner = lost.manager();
   const logs = []; const original = console.error; console.error = text => logs.push(text);

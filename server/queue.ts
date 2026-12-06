@@ -2,6 +2,7 @@ import type { Deferred, Trigger } from "../shared/defer";
 import { getProviderByAgentId } from "./daemon";
 import { createDeferredRecord, resolveDueAt } from "./engine";
 import { store } from "./store";
+import { TARGET_GONE } from "./target-gone";
 
 export async function createDeferredItem(input: {
   agentId: string;
@@ -12,7 +13,7 @@ export async function createDeferredItem(input: {
   const provider =
     input.trigger.kind === "sessionReset" ? await getProviderByAgentId(input.agentId) : null;
   if (input.trigger.kind === "sessionReset" && provider === null) {
-    throw new Error("The target session is gone.");
+    throw new Error(TARGET_GONE);
   }
   const { dueAt, anchorResetsAt } = await resolveDueAt(input.trigger, createdAt, provider);
   const item = await store.add(

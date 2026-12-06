@@ -5,10 +5,21 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import type { Deferred } from "../shared/defer";
 import { DEFER_TIMELINE_KIND, type DeferTimelineData } from "../shared/timeline";
+import { isTargetGoneError } from "./target-gone";
 
 const JournalSchema = z.object({ version: z.literal(1), rows: z.array(z.object({ id: z.string(), agentId: z.string() })) });
 type Row = z.infer<typeof JournalSchema>["rows"][number];
 type PaseoApi = PluginHandlerContext["paseo"];
+
+/** First wait before retrying a row whose append failed; it doubles per failure up to RETRY_MAX_MS. */
+const RETRY_FIRST_MS = 60_000;
+const RETRY_MAX_MS = 30 * 60_000;
+
+/**
+ * Asked when an append fails because the target agent is unknown. Settles that agent's waiting messages and
+ * returns true once the daemon confirms the session is gone; false (or a throw) while it may still exist.
+ */
+export type TargetGone = (agentId: string) => Promise<boolean>;
 
 /** Stable rows are replaced in place; settled rows become invisible tombstones. */
 export class DeferredTimeline {
@@ -17,10 +28,10 @@ export class DeferredTimeline {
   private dirty = false;
   private stopped = false;
   private fingerprints = new Map<string, string>();
-  private retries = new Map<string, { fingerprint: string; at: number }>();
+  private retries = new Map<string, { fingerprint: string; at: number; waitMs: number }>();
   error: string | null = null;
 
-  constructor(private directory: string, private list: () => Promise<Deferred[]>) {}
+  constructor(private directory: string, private list: () => Promise<Deferred[]>, private targetGone?: TargetGone) {}
 
   use(api: PaseoApi): Promise<void> {
     this.api = api;
@@ -103,7 +114,7 @@ export class DeferredTimeline {
         } : { state: "settled" };
         fingerprint = JSON.stringify(data);
         const retry = this.retries.get(row.id);
-        if (retry?.fingerprint === fingerprint && Date.now() - retry.at < 60_000) {
+        if (retry?.fingerprint === fingerprint && Date.now() - retry.at < retry.waitMs) {
           failed = true;
           continue;
         }
@@ -123,18 +134,36 @@ export class DeferredTimeline {
           this.fingerprints.delete(row.id);
         }
       } catch (error) {
-        if (error instanceof Error && /Unknown agent|Agent not found/i.test(error.message)) {
+        // A row is only dropped once its message can't come back: dropping a row whose message still waits re-added it
+        // on the next refresh and appended again, every tick, forever (2026-12-06).
+        if (isTargetGoneError(error) && await this.settledOrGone(row)) {
           rows = rows.filter(entry => entry.id !== row.id);
           await this.writeJournal(rows);
           this.fingerprints.delete(row.id);
           this.retries.delete(row.id);
         } else {
-          if (fingerprint !== undefined) this.retries.set(row.id, { fingerprint, at: Date.now() });
+          if (fingerprint !== undefined) {
+            const previous = this.retries.get(row.id);
+            const waitMs = previous?.fingerprint === fingerprint ? Math.min(previous.waitMs * 2, RETRY_MAX_MS) : RETRY_FIRST_MS;
+            this.retries.set(row.id, { fingerprint, at: Date.now(), waitMs });
+          }
           failed = true;
         }
       }
     }
     if (failed) throw new Error("Timeline reconciliation is incomplete.");
+  }
+
+  /** The row's message no longer waits, or its session is confirmed gone (which settles the message). */
+  private async settledOrGone(row: Row): Promise<boolean> {
+    const item = (await this.list()).find(item => item.id === row.id);
+    if (!item || (item.state !== "pending" && item.state !== "sending")) return true;
+    if (!this.targetGone) return false;
+    try {
+      return await this.targetGone(row.agentId);
+    } catch {
+      return false;
+    }
   }
 
   async stop(): Promise<void> {
