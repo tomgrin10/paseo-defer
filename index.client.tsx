@@ -9,7 +9,8 @@ import { DeferPanel } from "./client/panel";
 import { contributeClient } from "./client/pill";
 import { contributeRowBadge } from "./client/row-badge";
 import { DeferOverview } from "./client/surface";
-import { offerComposerDraft, offerDefer } from "./client/handoff";
+import { offerDefer } from "./client/handoff";
+import { contributeDeferCommand } from "./client/defer-action";
 import { attachComposerHost } from "./client/host-composer";
 import { notifyDeferChanged } from "./client/refresh";
 import { createDeferred } from "./shared/defer";
@@ -35,17 +36,8 @@ export default function contribute(host: PluginClientContext) {
       locations: ["workspace", "explorer"],
       Component: DeferPanel,
     }),
-    client.addCommandCenterItem({
-      id: "defer-message",
-      title: "Defer a message",
-      icon: "Clock",
-      keywords: ["later", "delay", "queue", "schedule", "snooze"],
-      context: "agent",
-      onSelect({ agent, openPanel }) {
-        offerComposerDraft(agent.id);
-        openPanel("defer");
-      },
-    }),
+    // ⌘K, and on Paseo 0.20+ an action the user can bind in Settings → Shortcuts.
+    contributeDeferCommand(client),
     client.addSlashCommand({
       name: "defer",
       description: "Send this message later",
