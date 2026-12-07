@@ -1,4 +1,4 @@
-// Vendored from paseo-plugin-kit v0.4.0 (popover-canvas/index.ts). Do not edit; change the kit and run `paseo-kit vendor popover-canvas <dir>`.
+// Vendored from paseo-plugin-kit v0.5.0-beta.0 (popover-canvas/index.ts). Do not edit; change the kit and run `paseo-kit vendor popover-canvas <dir>`.
 /**
  * Plugin popovers on Paseo 0.20+ are a raw bounded canvas (getpaseo/paseo#12088): the host no longer wraps the body
  * in a ScrollView or pads it, a wide popover is capped at 440px with overflow hidden, and a compact sheet at 80% of
@@ -32,10 +32,11 @@ type CreateElement = (type: unknown, props: Record<string, unknown> | null, ...c
  * Accepts React's overloaded `createElement` as is: a target taking `never` arguments takes any function, so strict
  * `tsc` with React's types needs no cast at the call site.
  */
-type AnyCreateElement = (...args: never[]) => unknown;
+type AnyCreateElement<Element> = (...args: never[]) => Element;
 
-export interface PopoverCanvasDeps {
-  createElement: AnyCreateElement;
+export interface PopoverCanvasDeps<Element = unknown> {
+  /** React's `createElement`; the component returns what it returns, so `<Canvas>` typechecks as JSX. */
+  createElement: AnyCreateElement<Element>;
   Fragment: unknown;
   View: unknown;
   /** `ScrollView` from `@getpaseo/plugin/client/ui`, so a compact sheet's drag and the scroller cooperate. */
@@ -56,16 +57,16 @@ export interface PopoverCanvasProps {
 /**
  * `raw` is `hostPopoversAreRawCanvas(client)`, read once where the plugin registers its popover.
  */
-export function popoverCanvas(deps: PopoverCanvasDeps, raw: boolean) {
+export function popoverCanvas<Element>(deps: PopoverCanvasDeps<Element>, raw: boolean): (props: PopoverCanvasProps) => Element {
   const { Fragment, View, ScrollView } = deps;
   const h = deps.createElement as unknown as CreateElement;
-  return function PopoverCanvas({ children, header, footer, contentStyle, testID }: PopoverCanvasProps): Node {
-    if (!raw) return h(Fragment, null, header ?? null, children ?? null, footer ?? null);
+  return function PopoverCanvas({ children, header, footer, contentStyle, testID }: PopoverCanvasProps): Element {
+    if (!raw) return h(Fragment, null, header ?? null, children ?? null, footer ?? null) as Element;
     const { padding, gap } = HOST_POPOVER_CONTENT;
     return h(View, { style: { flex: 1, minHeight: 0 }, testID },
       header == null ? null : h(View, { style: { paddingHorizontal: padding, paddingTop: padding } }, header),
       h(ScrollView, { style: { flex: 1 }, contentContainerStyle: { padding, gap, ...contentStyle }, keyboardShouldPersistTaps: "handled" }, children ?? null),
       footer == null ? null : h(View, { style: { paddingHorizontal: padding, paddingBottom: padding } }, footer),
-    );
+    ) as Element;
   };
 }

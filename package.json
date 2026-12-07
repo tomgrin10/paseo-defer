@@ -41,7 +41,7 @@
     "@tanstack/react-query": "^5.90.11",
     "@types/react": "~19.2.0",
     "esbuild": "^0.28.2",
-    "paseo-plugin-kit": "github:tomgrin10/paseo-plugin-kit#2e5b240e24381d615c8df88b717e32740741db66",
+    "paseo-plugin-kit": "github:tomgrin10/paseo-plugin-kit#v0.5.0-beta.0",
     "react": "19.1.10",
     "react-native": "0.81.6",
     "typescript": "^5.9.3",

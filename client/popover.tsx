@@ -31,7 +31,7 @@ export function DeferPopoverContent(props: PluginButtonContentProps & { openQueu
   return <DeferPopoverBody theme={props.theme} layout={props.layout} agentId={props.agentId} close={props.close} openQueue={props.openQueue} Canvas={props.Canvas} />;
 }
 
-type PopoverCanvas = (props: PopoverCanvasProps) => unknown;
+type PopoverCanvas = (props: PopoverCanvasProps) => React.ReactElement;
 
 interface DeferPopoverBodyProps {
   theme: PluginHostProps["theme"];
@@ -191,6 +191,5 @@ export function DeferPopoverBody({ theme, layout, agentId, close, openQueue, inD
     </View>
   );
   if (Canvas === undefined) return body;
-  const Frame = Canvas as unknown as React.ComponentType<PopoverCanvasProps>;
-  return <Frame footer={compact && openQueue !== undefined ? allQueues : undefined}>{body}</Frame>;
+  return <Canvas footer={compact && openQueue !== undefined ? allQueues : undefined}>{body}</Canvas>;
 }
