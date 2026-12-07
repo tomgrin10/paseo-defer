@@ -31,6 +31,7 @@ const react = {
   useEffect: () => undefined,
   useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
   createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+  Fragment: "Fragment",
 };
 
 const jsxRuntime = {
@@ -652,6 +653,27 @@ try {
     typeof registration?.button?.behavior?.Content === "function",
     "the popover behavior supplies a Content component",
   );
+
+  // Paseo 0.20 stopped padding and scrolling popover bodies (#12088). The
+  // popover is drawn in the kit's canvas: a pass-through on this older host (it
+  // has no addComposerPillItem/addAction), so the host's padding is not doubled.
+  const popover = registration.button.behavior.Content({ context: "agent", agentId: "agent-1", theme: THEME, layout: { compact: true, platform: "web" }, close() {} });
+  const OldCanvas = popover?.props?.Canvas;
+  check(typeof OldCanvas === "function", "the pill's popover is drawn in the kit's popover canvas");
+  const passed = OldCanvas?.({ children: "BODY", footer: "FOOT" });
+  check(passed?.type === "Fragment" && JSON.stringify(passed?.props?.children) === JSON.stringify([null, "BODY", "FOOT"]), "on Paseo before 0.20 the popover canvas passes the body through, adding no padding");
+  {
+    const raw = createFakeClient({ items: () => [], agents: () => [{ id: "agent-1", workspaceId: "ws-1", status: "idle" }], pillMode: () => "always" });
+    raw.client.addAction = () => () => undefined;
+    const stop = graph.contributeClient(raw.client, graph.createLiveQueue());
+    await wait(50);
+    const RawCanvas = live(raw)[0]?.contribution?.button?.behavior?.Content({ context: "agent", agentId: "agent-1", theme: THEME, layout: { compact: true, platform: "web" }, close() {} })?.props?.Canvas;
+    const framed = RawCanvas?.({ children: "BODY", footer: "FOOT" });
+    const kids = framed?.props?.children ?? [];
+    check(framed?.type === "View" && typeof kids[1]?.type === "function" && kids[1]?.props?.contentContainerStyle?.padding === 12, "on Paseo 0.20 the popover canvas pads the body and scrolls it");
+    check(kids[2]?.props?.children?.[0] === "FOOT" || kids[2]?.props?.children === "FOOT", "on Paseo 0.20 the popover's footer is pinned below the scroller");
+    stop();
+  }
 
   const draw = () => render(registration.Component, { agentId: "agent-1", workspaceId: "ws-1" });
   check(textOf(draw()).includes("Defer"), "an idle pill reads as a Defer button");

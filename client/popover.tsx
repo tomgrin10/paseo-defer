@@ -4,6 +4,7 @@ import { useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import React, { useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
+import type { PopoverCanvasProps } from "./popover-canvas/index";
 import { cancelDeferred, listDeferred, updateDeferred, type Deferred } from "../shared/defer";
 import { DeferComposer, DeferredRow, deferStyles } from "./composer";
 import { offerComposerDraft } from "./handoff";
@@ -16,17 +17,21 @@ import { byDueAt, formatClock, queuedLabel, snoozeTrigger } from "../shared/form
  * The composer pill's popover: the same message box and timing controls as the
  * full Defer panel, anchored to the pill instead of opening a tab, with this
  * session's queue underneath. Paseo owns the popover chrome (positioning,
- * dismissal, scrolling; a bottom sheet on phones) through `behavior: { kind:
- * "popover" }` on the composer pill's button descriptor.
+ * dismissal; a bottom sheet on phones) through `behavior: { kind: "popover" }`
+ * on the composer pill's button descriptor. Paseo 0.20 stopped padding and
+ * scrolling that body, so it is drawn inside the kit's `Canvas`, which does
+ * both there and passes the body through on older Paseo.
  *
  * Only ever registered on the composer pill, which is always agent-context;
  * the header-button variant of `PluginButtonContentProps` is not reachable
  * here, so the union is narrowed once at the boundary rather than after hooks.
  */
-export function DeferPopoverContent(props: PluginButtonContentProps & { openQueue?: () => void }) {
+export function DeferPopoverContent(props: PluginButtonContentProps & { openQueue?: () => void; Canvas?: PopoverCanvas }) {
   if (props.context !== "agent") return null;
-  return <DeferPopoverBody theme={props.theme} layout={props.layout} agentId={props.agentId} close={props.close} openQueue={props.openQueue} />;
+  return <DeferPopoverBody theme={props.theme} layout={props.layout} agentId={props.agentId} close={props.close} openQueue={props.openQueue} Canvas={props.Canvas} />;
 }
+
+type PopoverCanvas = (props: PopoverCanvasProps) => React.ReactElement;
 
 interface DeferPopoverBodyProps {
   theme: PluginHostProps["theme"];
@@ -41,9 +46,15 @@ interface DeferPopoverBodyProps {
   inDialog?: boolean | undefined;
   /** Told when a waiting row opens in the composer or closes, so a dialog can retitle itself. */
   onEditingChange?: ((editing: boolean) => void) | undefined;
+  /**
+   * The kit's popover canvas (pill popover only): pads and scrolls the body on
+   * Paseo 0.20+, where the host no longer does, and pins the phone's "All
+   * deferred messages" button below the scroller. Absent in the dialog.
+   */
+  Canvas?: PopoverCanvas | undefined;
 }
 
-export function DeferPopoverBody({ theme, layout, agentId, close, openQueue, inDialog = false, onEditingChange }: DeferPopoverBodyProps) {
+export function DeferPopoverBody({ theme, layout, agentId, close, openQueue, inDialog = false, onEditingChange, Canvas }: DeferPopoverBodyProps) {
   const list = useRpc(listDeferred);
   const cancel = useRpc(cancelDeferred);
   const update = useRpc(updateDeferred);
@@ -115,7 +126,10 @@ export function DeferPopoverBody({ theme, layout, agentId, close, openQueue, inD
 
   const compact = layout.compact;
   const headed = !compact && !inDialog;
-  return (
+  const allQueues = openQueue === undefined ? null : (
+    <Button theme={theme} kind="secondary" compact={compact} grow title="All deferred messages" icon="ArrowUpRight" onPress={() => { close(); openQueue(); }} />
+  );
+  const body = (
     <View style={{ width: compact || inDialog ? undefined : 400, maxWidth: "100%", gap: 12 }}>
       {!headed ? null : (
         // On phones the sheet already carries the button's title.
@@ -173,9 +187,9 @@ export function DeferPopoverBody({ theme, layout, agentId, close, openQueue, inD
         </View>
       ) : null}
 
-      {compact && openQueue !== undefined ? (
-        <Button theme={theme} kind="secondary" compact={compact} grow title="All deferred messages" icon="ArrowUpRight" onPress={() => { close(); openQueue(); }} />
-      ) : null}
+      {compact && openQueue !== undefined && Canvas === undefined ? allQueues : null}
     </View>
   );
+  if (Canvas === undefined) return body;
+  return <Canvas footer={compact && openQueue !== undefined ? allQueues : undefined}>{body}</Canvas>;
 }
