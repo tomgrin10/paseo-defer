@@ -1,7 +1,7 @@
 import type { PluginCleanup, PluginTheme } from "@getpaseo/plugin";
 import type { PluginButtonContentProps, PluginButtonIconProps, PluginClientContext } from "@getpaseo/plugin/client";
-import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
+import React, { createElement, Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import {
   createDeferred,
@@ -19,6 +19,7 @@ import { canObserveAgents, followAgents, type AgentList, type AgentUpdate } from
 import { offerComposerDraft, readComposerDraft } from "./handoff";
 import { clearComposerIfUnchanged } from "./host-composer";
 import { DeferPopoverContent } from "./popover";
+import { hostPopoversAreRawCanvas, popoverCanvas } from "./popover-canvas/index";
 import { AGENT_TAG, createDeferComposerItem, readAgentTag, supportsComposerItem } from "./composer-item";
 import { createFormFactor } from "./form-factor";
 import { notifyDeferChanged, onDeferChanged } from "./refresh";
@@ -416,9 +417,12 @@ function createDeferPill(
 export function contributeClient(client: PluginClientContext, live?: LiveQueue): PluginCleanup {
   const store = createPillStore();
 
+  /** Pads and scrolls the popover body on Paseo 0.20+, which stopped doing it; a pass-through before. */
+  const Canvas = popoverCanvas({ createElement, Fragment, View, ScrollView }, hostPopoversAreRawCanvas(client));
+
   /** The popover, with a way through to every session's queue. */
   function PopoverContent(props: PluginButtonContentProps) {
-    return <DeferPopoverContent {...props} openQueue={() => client.openScreen({ screenId: "overview" })} />;
+    return <DeferPopoverContent {...props} Canvas={Canvas} openQueue={() => client.openScreen({ screenId: "overview" })} />;
   }
 
   /**

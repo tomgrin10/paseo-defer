@@ -31,7 +31,7 @@
     "typecheck": "tsc --noEmit",
     "check": "node check-bundles.mjs && node check-format.mjs && node check-engine.mjs && node check-labels.mjs && node check-timeline.mjs && node check-delivery.mjs && node check-daemon-auth.mjs && node check-composer.mjs && node check-send-now.mjs && node check-handoff.mjs && node check-slash.mjs && node check-pill.mjs && node check-composer-item.mjs && node check-row-badge.mjs && node check-attention.mjs && node check-gitinstall.mjs && node check-teardown.mjs",
     "test": "npm run check",
-    "verify": "npm run typecheck && npm test && node --test button-visibility.test.mjs && node --test --experimental-strip-types agent-tools.test.mjs && node --test native-tools.test.mjs release-channel.test.mjs && node --test scripts/release-notes.test.mjs && node --test display-feed.test.mjs && paseo-kit vendor --check settings-feed-client client/settings-feed && paseo-kit vendor --check settings-feed-server server/settings-feed && paseo-kit vendor --check call-plugin server/call-plugin"
+    "verify": "npm run typecheck && npm test && node --test button-visibility.test.mjs && node --test --experimental-strip-types agent-tools.test.mjs && node --test native-tools.test.mjs release-channel.test.mjs && node --test scripts/release-notes.test.mjs && node --test display-feed.test.mjs && paseo-kit vendor --check settings-feed-client client/settings-feed && paseo-kit vendor --check settings-feed-server server/settings-feed && paseo-kit vendor --check call-plugin server/call-plugin && paseo-kit vendor --check popover-canvas client/popover-canvas"
   },
   "devDependencies": {
     "@babel/parser": "^8.0.4",
@@ -41,7 +41,7 @@
     "@tanstack/react-query": "^5.90.11",
     "@types/react": "~19.2.0",
     "esbuild": "^0.28.2",
-    "paseo-plugin-kit": "github:tomgrin10/paseo-plugin-kit#v0.4.0",
+    "paseo-plugin-kit": "github:tomgrin10/paseo-plugin-kit#2e5b240e24381d615c8df88b717e32740741db66",
     "react": "19.1.10",
     "react-native": "0.81.6",
     "typescript": "^5.9.3",
