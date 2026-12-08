@@ -25,6 +25,10 @@ updates:
       # A TypeScript major is its own migration.
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
+      # The kit is pinned to a Git tag by hand, and client/ and server/ vendor
+      # files that must match that exact tag (check-vendored). Dependabot also
+      # sorts its prerelease tags wrongly and proposed a downgrade.
+      - dependency-name: paseo-plugin-kit
 
   - package-ecosystem: github-actions
     directory: /
