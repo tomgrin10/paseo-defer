@@ -21,7 +21,8 @@ export function DeferredTimelineFooter(props: FooterProps) {
   const items = queue.data?.items ?? [];
   if (items.length === 0 && !queue.error) return null;
   return (
-    <View style={{ gap: 8 }}>
+    // Paseo hands the footer a bare canvas; inline chat rows sit inside an 8px gutter (streamItemWrapper).
+    <View style={{ gap: 8, paddingHorizontal: 8 }}>
       {items.map(item => item.state === "pending" || item.state === "sending" || item.state === "failed" ? (
         <DeferredMessage key={item.id} {...props} timestamp={new Date(item.createdAt)} item={{ type: "plugin", kind: DEFER_TIMELINE_KIND, version: 1, data: {
           ...item, state: item.state, error: item.error, text: item.text.length > 2000 ? `${item.text.slice(0, 2000)}…` : item.text,

@@ -251,7 +251,9 @@ try {
   const footerProps = { ...props, host: { id: "host" } };
   assert.equal(footerContribution.Component(footerProps), null);
   footerQueue.data.items = [{ ...visibility.world.items[0], state: "pending", text: "x".repeat(10000) }];
-  const card = footerContribution.Component(footerProps).props.children[0][0]; assert.ok(card.props.item.data.text.length <= 2001);
+  const pinnedTree = footerContribution.Component(footerProps);
+  assert.equal(pinnedTree.props.style.paddingHorizontal, 8, "the footer gets no host gutter, so it adds the chat rows' own 8px (Paseo's streamItemWrapper)");
+  const card = pinnedTree.props.children[0][0]; assert.ok(card.props.item.data.text.length <= 2001);
   footerQueue.error = new Error("Disconnected"); footerQueue.refetch = () => { refreshes++; };
   const failedFooter = footerContribution.Component(footerProps); assert.ok(JSON.stringify(failedFooter).includes("Could not refresh deferred messages")); find(failedFooter, "Retry deferred messages").props.onPress(); assert.equal(refreshes, 1);
 
