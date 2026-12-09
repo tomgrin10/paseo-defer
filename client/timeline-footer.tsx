@@ -9,12 +9,9 @@ import { onDeferChanged } from "./refresh";
 import { DeferredMessage } from "./timeline";
 
 type FooterProps = PluginHostProps & { agentId: string };
+/** Paseo 0.20.3's chat footer (getpaseo/paseo#12336); the plugin types predate it. */
 type FooterClient = PluginClientContext & {
-  addTimelineFooter?: (contribution: {
-    id: string;
-    replaces: { kind: string; version: number }[];
-    Component: typeof DeferredTimelineFooter;
-  }) => () => void;
+  addChatFooterItem?: (contribution: { id: string; Component: typeof DeferredTimelineFooter }) => () => void;
 };
 
 export function DeferredTimelineFooter(props: FooterProps) {
@@ -42,7 +39,12 @@ export function DeferredTimelineFooter(props: FooterProps) {
   );
 }
 
-export function contributePinnedTimeline(client: FooterClient) {
-  // The footer API is supplied by the Paseo app; earlier apps keep inline cards.
-  client.addTimelineFooter?.({ id: "deferred-messages", replaces: [{ kind: DEFER_TIMELINE_KIND, version: 1 }], Component: DeferredTimelineFooter });
+/**
+ * Pins this session's waiting messages at the bottom of its chat, below the
+ * history and above Paseo's turn row. Returns the cleanup, or null on a Paseo
+ * without the footer, which keeps the inline cards instead.
+ */
+export function contributePinnedTimeline(client: FooterClient): (() => void) | null {
+  if (!client.addChatFooterItem) return null;
+  return client.addChatFooterItem({ id: "deferred-messages", Component: DeferredTimelineFooter });
 }

@@ -24,8 +24,11 @@ export default function contribute(host: PluginClientContext) {
   const openSettings = () => client.openSettings("display");
   const Overview = (props: PluginScreenProps) => <DeferOverview {...props} openSettings={openSettings} />;
 
+  // Paseo 0.20.3+ pins waiting messages under the chat; the inline cards hide there.
+  const removeFooter = contributePinnedTimeline(client);
   const removers: (() => unknown)[] = [
-    contributeTimeline(client),
+    ...(removeFooter ? [removeFooter] : []),
+    contributeTimeline(client, { pinned: removeFooter !== null }),
     contributeChat(client),
     client.addScreen({ id: OVERVIEW_SCREEN, title: "Deferred", Component: Overview }),
     client.addAgentPanel({
@@ -74,7 +77,6 @@ export default function contribute(host: PluginClientContext) {
       },
     }),
   ];
-  contributePinnedTimeline(client);
 
   const removeDisplay = contributeDisplay(client, live);
   const removeRowBadge = contributeRowBadge(client, live);
