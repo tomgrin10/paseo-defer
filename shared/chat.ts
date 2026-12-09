@@ -22,11 +22,28 @@ export type ToolRow = z.infer<typeof ToolRowSchema>;
 
 const TOOL = /(?:^|__|\.|\/|:)(defer_schedule_message|defer_list_messages)$/;
 
-/** `mcp__paseo__defer_schedule_message` (Claude), `paseo.defer_list_messages` (Codex), or bare. */
-export function deferToolName(name: string): ToolRow["tool"] | null {
+/** The MCP server and tool Paseo 0.20.3+ names on a tool call (getpaseo/paseo#12492). */
+export type McpToolIdentity = { server: string; tool: string };
+
+/** Defer's agent tools are served by Paseo's own MCP server. */
+const DEFER_SERVER = "paseo";
+
+function leaf(tool: string): ToolRow["tool"] | null {
+  return tool === "defer_schedule_message" ? "schedule" : tool === "defer_list_messages" ? "list" : null;
+}
+
+/**
+ * Which of Defer's tools a call is. The call's own `mcp` identity decides when
+ * Paseo sent one; older daemons, and calls whose server Paseo could not tell,
+ * fall back to the provider's spelling: `mcp__paseo__defer_schedule_message`
+ * (Claude), `paseo.defer_list_messages` (Codex), or bare.
+ */
+export function deferToolName(name: string, mcp?: unknown): ToolRow["tool"] | null {
+  if (record(mcp) && typeof mcp.server === "string" && typeof mcp.tool === "string") {
+    return mcp.server === DEFER_SERVER ? leaf(mcp.tool) : null;
+  }
   const match = TOOL.exec(name);
-  if (!match) return null;
-  return match[1] === "defer_schedule_message" ? "schedule" : "list";
+  return match ? leaf(match[1]) : null;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -55,8 +72,8 @@ function json(text: string | undefined): Record<string, unknown> | null {
 const str = (value: unknown) => (typeof value === "string" ? value : "");
 
 /** Builds a row from a tool call, or null when the call is not one of Defer's. */
-export function toolRow(name: string, status: string, detail: unknown, error: unknown): ToolRow | null {
-  const tool = deferToolName(name);
+export function toolRow(name: string, status: string, detail: unknown, error: unknown, mcp?: unknown): ToolRow | null {
+  const tool = deferToolName(name, mcp);
   if (tool === null) return null;
   const input = record(detail) && record(detail.input) ? detail.input : {};
   const output = json(record(detail) && "output" in detail ? readText(detail.output) : undefined);

@@ -65,7 +65,8 @@ export function contributeChat(client: PluginClientContext) {
       id: "defer-tool-calls",
       query: { itemType: "tool_call" },
       transform({ item }) {
-        const row = toolRow(item.name, item.status, item.detail, item.error);
+        // `mcp` arrived in Paseo 0.20.3; the plugin types predate it.
+        const row = toolRow(item.name, item.status, item.detail, item.error, (item as { mcp?: unknown }).mcp);
         return row === null ? undefined : { items: [{ type: "plugin" as const, kind: TOOL_ROW_KIND, version: 1, data: row }] };
       },
     }),

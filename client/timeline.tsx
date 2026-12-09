@@ -155,6 +155,16 @@ export function DeferredMessage({ item, theme, layout, agentId }: PluginTimeline
   );
 }
 
-export function contributeTimeline(client: PluginClientContext) {
-  return client.addTimelineRenderer({ kind: DEFER_TIMELINE_KIND, version: 1, schema: DeferTimelineSchema, Component: DeferredMessage });
+/** The inline row while Paseo's chat footer draws the same card (`client/timeline-footer.tsx`). */
+function PinnedElsewhere(_props: PluginTimelineItemProps<DeferTimelineData>) {
+  return null;
+}
+
+/**
+ * The inline card. With `pinned`, the chat footer already shows every waiting
+ * message, so the row stays registered (Paseo would otherwise draw it as an
+ * unknown item) but draws nothing; a message is never shown twice.
+ */
+export function contributeTimeline(client: PluginClientContext, options: { pinned?: boolean } = {}) {
+  return client.addTimelineRenderer({ kind: DEFER_TIMELINE_KIND, version: 1, schema: DeferTimelineSchema, Component: options.pinned ? PinnedElsewhere : DeferredMessage });
 }

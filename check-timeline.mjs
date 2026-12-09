@@ -152,6 +152,12 @@ try {
   const props = { item, theme: { colors: { foreground: "black", surface1: "white", border: "gray" } }, layout: { compact: true } };
   assert.equal(render(props), null);
   props.item = { ...item, data: f.world.calls[0].data };
+  // Where the chat footer draws the cards, the inline row draws nothing, so a message is never shown twice.
+  let pinnedRenderer; ui.contributeTimeline({ addTimelineRenderer: r => { pinnedRenderer = r; } }, { pinned: true });
+  assert.equal(pinnedRenderer.kind, "deferred-message"); assert.equal(pinnedRenderer.version, 1, "the row stays registered so Paseo never shows it as unknown");
+  for (const state of ["pending", "sending", "failed"]) { cursor = 0; assert.equal(pinnedRenderer.Component({ ...props, item: { ...props.item, data: { ...props.item.data, state } } }), null, `a ${state} inline row hides while the footer shows it`); }
+  let inlineRenderer; ui.contributeTimeline({ addTimelineRenderer: r => { inlineRenderer = r; } }, { pinned: false });
+  assert.equal(inlineRenderer.Component, renderer.Component, "without the footer the inline card is the full card");
   const text = JSON.stringify(render(props)); assert.ok(text.includes("Deferred message")); assert.ok(text.includes("Review this change")); assert.ok(text.includes("waits for the agent to finish"), "a due message says it is held for the agent");
   const later = new Date(Date.now() + 3 * 3600_000).toISOString();
   props.item = { ...item, data: { ...f.world.calls[0].data, dueAt: later } };
@@ -234,13 +240,20 @@ try {
     if (id === "./refresh") return { onDeferChanged: () => () => {} };
     throw new Error(`Unexpected module ${id}`);
   });
-  footerUI.contributePinnedTimeline({}); let footerContribution;
-  footerUI.contributePinnedTimeline({ addTimelineFooter: value => { footerContribution = value; } });
-  assert.deepEqual(footerContribution.replaces, [{ kind: "deferred-message", version: 1 }]);
+  // Paseo 0.20.3's chat footer (addChatFooterItem): feature-checked, never version-sniffed.
+  assert.equal(footerUI.contributePinnedTimeline({}), null, "a host without addChatFooterItem keeps the inline cards");
+  assert.equal(footerUI.contributePinnedTimeline({ addTimelineFooter: () => { throw new Error("the never-shipped API must not be called"); } }), null);
+  let footerContribution; let footerRemoved = 0;
+  const removeFooter = footerUI.contributePinnedTimeline({ addChatFooterItem: value => { footerContribution = value; return () => { footerRemoved++; }; } });
+  assert.deepEqual(Object.keys(footerContribution).sort(), ["Component", "id"], "addChatFooterItem takes only id and Component");
+  assert.equal(footerContribution.id, "deferred-messages");
+  assert.equal(typeof removeFooter, "function"); removeFooter(); assert.equal(footerRemoved, 1, "the footer's cleanup is handed back");
   const footerProps = { ...props, host: { id: "host" } };
   assert.equal(footerContribution.Component(footerProps), null);
   footerQueue.data.items = [{ ...visibility.world.items[0], state: "pending", text: "x".repeat(10000) }];
-  const card = footerContribution.Component(footerProps).props.children[0][0]; assert.ok(card.props.item.data.text.length <= 2001);
+  const pinnedTree = footerContribution.Component(footerProps);
+  assert.equal(pinnedTree.props.style.paddingHorizontal, 8, "the footer gets no host gutter, so it adds the chat rows' own 8px (Paseo's streamItemWrapper)");
+  const card = pinnedTree.props.children[0][0]; assert.ok(card.props.item.data.text.length <= 2001);
   footerQueue.error = new Error("Disconnected"); footerQueue.refetch = () => { refreshes++; };
   const failedFooter = footerContribution.Component(footerProps); assert.ok(JSON.stringify(failedFooter).includes("Could not refresh deferred messages")); find(failedFooter, "Retry deferred messages").props.onPress(); assert.equal(refreshes, 1);
 
@@ -261,6 +274,15 @@ try {
   assert.deepEqual(listed.items, [{ dueAt: null, text: "after reset", state: "pending" }]);
   assert.equal(chat.toolRow("Bash", "completed", {}, null), null, "other tools are left alone");
   assert.equal(chat.toolRow("mcp__paseo__defer_schedule_message", "running", {}, null).state, "running");
+  // Paseo 0.20.3 names the MCP server and tool on each call (`mcp`); it wins over the spelled name.
+  assert.equal(chat.deferToolName("anything-a-provider-spells", { server: "paseo", tool: "defer_list_messages" }), "list", "mcp.tool is read first");
+  assert.equal(chat.deferToolName("defer_schedule_message", { server: "paseo", tool: "defer_schedule_message" }), "schedule");
+  assert.equal(chat.deferToolName("mcp__paseo__defer_schedule_message", { server: "other", tool: "defer_schedule_message" }), null, "another server's tool of the same name is not Defer's");
+  assert.equal(chat.deferToolName("mcp__paseo__defer_schedule_message", { server: "paseo", tool: "send_agent_prompt" }), null, "a named tool overrides the regex");
+  assert.equal(chat.deferToolName("mcp__paseo__defer_schedule_message", undefined), "schedule", "no mcp: the regex is the fallback");
+  assert.equal(chat.deferToolName("mcp__paseo__defer_schedule_message", { server: 3 }), "schedule", "a malformed mcp falls back to the regex");
+  const named = chat.toolRow("odd_spelling", "completed", { type: "unknown", input: { text: "Look at the flaky job", trigger: { kind: "after", ms: 60_000 } }, output: toolOut({ id: "y", dueAt: "2026-09-02T16:01:00.000Z", state: "pending" }) }, null, { server: "paseo", tool: "defer_schedule_message" });
+  assert.deepEqual([named.tool, named.text], ["schedule", "Look at the flaky job"]);
 
   await manager.stop(); const count = f.world.calls.length; await manager.refresh(); assert.equal(f.world.calls.length, count);
   console.log("  ✓ deferred timeline: stable rows, edits, sending/failure visibility, sent/cancel cleanup, restart and lost-ack recovery, bounded previews, renderer and invisible settled rows");
