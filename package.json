@@ -3,7 +3,7 @@
   "type": "module",
   "version": "4.3.0",
   "license": "MIT",
-  "description": "Defer messages to Paseo coding agents until a chosen time or usage-window reset.",
+  "description": "Send a message to a Paseo agent later: after a delay, at a set time, or when your usage resets.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/tomgrin10/paseo-defer.git"
