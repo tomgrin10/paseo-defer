@@ -21,6 +21,6 @@ permissions:
 
 jobs:
   publish:
-    uses: tomgrin10/paseo-plugin-kit/.github/workflows/publish-npm.yml@v0.5.0-beta.4
+    uses: tomgrin10/paseo-plugin-kit/.github/workflows/publish-npm.yml@v0.5.0
     with:
       tag: ${{ inputs.tag || github.ref_name }}
