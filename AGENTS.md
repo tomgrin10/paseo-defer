@@ -211,3 +211,12 @@ This repository is public, and so is everything built from it: npm packages, rel
 - A persistent per-item timeline error must never be retried on every refresh. Drop missing-agent journal rows and fingerprints; retry other unchanged payloads at most once a minute.
 
 - Display settings use the kit subscription feed, with a one-minute read only while unavailable. Release the feed on unload. Vendored `client/settings-feed` and `server/settings-feed` must match the pinned kit; edit the kit first.
+
+## Screenshots
+
+Screenshots live in one place, so nobody has to hunt for them and nothing stray ships in the package.
+
+- **README and listing images** (cover, plugin page media, release-note images): `docs/media/`, shipped in the package.
+- **Every other screenshot** (PR evidence, before/after pairs, review renders): `docs/screenshots/<topic>/`, not in
+  package.json `files`. Never `docs/pr/`, `docs/evidence/`, `.github/pr-media/` or a new folder per feature.
+- Both use synthetic data only (see above).
