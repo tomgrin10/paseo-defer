@@ -21,6 +21,7 @@ import { clearComposerIfUnchanged } from "./host-composer";
 import { DeferPopoverContent } from "./popover";
 import { hostPopoversAreRawCanvas, popoverCanvas } from "./popover-canvas/index";
 import { AGENT_TAG, createDeferComposerItem, readAgentTag, supportsComposerItem } from "./composer-item";
+import { createDeferPillItem, supportsPillItem } from "./pill-item";
 import { createFormFactor } from "./form-factor";
 import { notifyDeferChanged, onDeferChanged } from "./refresh";
 
@@ -462,6 +463,13 @@ export function contributeClient(client: PluginClientContext, live?: LiveQueue):
    * registered or removed here, and the item hides itself from the same source.
    */
   const itemCapable = supportsComposerItem(client);
+  /**
+   * Paseo 0.20+ mounts a declarative pill item per visible agent tab, which
+   * reads its own agent from the host's client state and reports it here. Then
+   * nothing here follows the agent stream: no `agents.list` on mount, and
+   * `sessions` holds only the sessions on screen. Older hosts keep the stream.
+   */
+  const pillItems = supportsPillItem(client);
   const formFactor = itemCapable ? createFormFactor() : null;
   /** Whether the composer item, not the pill, is Defer's control right now. */
   const itemMode = (): boolean => formFactor !== null && !formFactor.compact();
@@ -665,18 +673,24 @@ export function contributeClient(client: PluginClientContext, live?: LiveQueue):
    */
   function tagSessions(): void {
     for (const agentId of sessions.keys()) {
-      if (tags.get(agentId) === agentId || tagged.has(agentId)) continue;
-      tagged.add(agentId);
-      try {
-        const ref = client.paseo.agents.ref(agentId) as unknown as {
-          setMetadata?: (patch: Record<string, string>) => Promise<void>;
-        };
-        void ref.setMetadata?.({ [AGENT_TAG]: agentId })?.catch((error: unknown) => {
-          console.warn("[defer] could not tag a session for the composer control", String(error));
-        });
-      } catch (error) {
+      if (tags.get(agentId) === agentId) continue;
+      tagSession(agentId);
+    }
+  }
+
+  /** Writes `AGENT_TAG` onto one session, at most once per client. */
+  function tagSession(agentId: string): void {
+    if (stopped || tagged.has(agentId)) return;
+    tagged.add(agentId);
+    try {
+      const ref = client.paseo.agents.ref(agentId) as unknown as {
+        setMetadata?: (patch: Record<string, string>) => Promise<void>;
+      };
+      void ref.setMetadata?.({ [AGENT_TAG]: agentId })?.catch((error: unknown) => {
         console.warn("[defer] could not tag a session for the composer control", String(error));
-      }
+      });
+    } catch (error) {
+      console.warn("[defer] could not tag a session for the composer control", String(error));
     }
   }
 
@@ -759,7 +773,7 @@ export function contributeClient(client: PluginClientContext, live?: LiveQueue):
     try {
       // The subscription keeps the session set current afterwards. An
       // observation brings its own snapshot, so only the legacy path reads.
-      if (!listedSessions && !observing) await loadSessions();
+      if (!pillItems && !listedSessions && !observing) await loadSessions();
       const { items, settings } = await client.rpc(listDeferred, {});
       if (stopped) return;
       pillMode = settings.pillMode;
@@ -797,7 +811,7 @@ export function contributeClient(client: PluginClientContext, live?: LiveQueue):
     }, DEBOUNCE_MS);
   }
 
-  const unsubscribeAgents = followAgents(
+  const unsubscribeAgents = pillItems ? () => undefined : followAgents(
     client.paseo,
     {
       // First delivery and every reconnect: the snapshot is the whole truth.
@@ -836,6 +850,44 @@ export function contributeClient(client: PluginClientContext, live?: LiveQueue):
       })
     : null;
 
+  /**
+   * On a pill-item host, the sessions on screen: each mounted item reports its
+   * own, so `sessions` holds exactly the visible live sessions and the usual
+   * reconcile keeps one descriptor pill each. Counted, since a session can be
+   * on screen in two panes at once.
+   */
+  const shown = new Map<string, number>();
+  function noteTag(agentId: string, tag: string | null): void {
+    if (!stopped) tags.set(agentId, tag);
+  }
+  function showSession(agentId: string, workspaceId: string): () => void {
+    if (stopped) return () => undefined;
+    shown.set(agentId, (shown.get(agentId) ?? 0) + 1);
+    sessions.set(agentId, workspaceId);
+    if (readQueue) reconcilePills();
+    let released = false;
+    return () => {
+      if (released || stopped) return;
+      released = true;
+      const left = (shown.get(agentId) ?? 1) - 1;
+      if (left > 0) {
+        shown.set(agentId, left);
+        return;
+      }
+      shown.delete(agentId);
+      sessions.delete(agentId);
+      reconcilePills();
+    };
+  }
+
+  const removePillItem = pillItems
+    ? (client as unknown as { addComposerPillItem(input: { id: string; title: string; Component: unknown }): () => void }).addComposerPillItem({
+        id: "defer",
+        title: IDLE_TITLE,
+        Component: createDeferPillItem({ tagged: noteTag, show: showSession }),
+      })
+    : null;
+
   const unsubscribeChanges = onDeferChanged(scheduleSync);
   const timer = setInterval(() => void sync(), POLL_MS);
   void sync();
@@ -850,9 +902,11 @@ export function contributeClient(client: PluginClientContext, live?: LiveQueue):
     unsubscribeFormFactor();
     formFactor?.dispose();
     if (typeof removeItem === "function") removeItem();
+    if (typeof removePillItem === "function") removePillItem();
     for (const entry of registered.values()) entry.pill.remove();
     registered.clear();
     sessions.clear();
+    shown.clear();
     workspaceOf.clear();
     live?.placeAgents(workspaceOf);
     store.hidePreview();
