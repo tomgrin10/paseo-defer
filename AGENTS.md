@@ -160,38 +160,19 @@ What to assert, in order:
 
 Check both a light and a dark theme, and a narrow window for the compact layout. Screenshot anything visual.
 
-## Release notes
+## Release notes and channels
 
-Every GitHub release, betas included, shows real notes in one shape across Tom's plugins. `scripts/release-notes.mjs`
-(identical in each repo; keep the copies in sync) builds the body and the publish workflow creates the release with it:
+Publishing runs paseo-plugin-kit's reusable workflow (`.github/workflows/publish-npm.yml` calls `tomgrin10/paseo-plugin-kit/.github/workflows/publish-npm.yml@vX`). It uses the `paseo-kit` bin from the `paseo-plugin-kit` devDependency. Bump the workflow tag and the devDependency together.
 
-```
-<summary or "## What's new in X.Y.Z-beta.N">
-
-### New        what a user can now do
-### Improved   what got better
-### Fixed      what stopped going wrong
-
-## Install     the command for that channel, the Paseo minimum
-```
-
-- **Betas** are generated: the titles of the PRs merged since the previous tag, grouped by their prefix (`feat` is New,
-  `fix` is Fixed, anything else user-visible is Improved). `docs`, `chore`, `ci`, `test`, `refactor` and `build`
-  PRs, bots, merge lines and raw commit text never appear. So write PR titles as a sentence a user can read:
-  `fix: remember which Follow-up plugin id answered`. No PR numbers, no em dashes.
-- **Stable and rc** are curated: add `release-notes/<version>.md` (an rc uses its final version's file) before tagging. One
-  summary sentence, then `### New`, `### Improved`, `### Fixed` with plain-words bullets for the person using the plugin,
-  grouped by what they get and merged across every beta since the last stable. Omit empty groups. The publish workflow
-  runs `node scripts/release-notes.mjs --check <tag>` first and fails a stable or rc tag that has no file, before anything
-  is published.
-- Releases that already exist: edit the body with `gh release edit <tag> --notes-file <file>`. Never touch the tag, assets
-  or the prerelease/latest flags. In-app What's new popups stay major-only; this is GitHub only.
-- `node --test scripts/release-notes.test.mjs` covers the generator and runs in `verify`.
+- **Channels.** A version with a prerelease part (`X.Y.Z-beta.N`, `-rc.N`) publishes to npm's `beta` dist-tag and is a GitHub prerelease. A stable version publishes to `latest`. After publishing, on the retry path too, `paseo-kit check-dist-tag` fails the run if the dist-tag is wrong or a prerelease is `latest`.
+- **Betas** get generated notes: the titles of the PRs merged since the previous tag, grouped `feat` → New, `fix` → Fixed, anything else user-visible → Improved. `docs`, `chore`, `ci`, `test`, `refactor` and `build` PRs, bots and merge lines are dropped. So write PR titles as a sentence a user can read: `fix: remember which Follow-up plugin id answered`. No PR numbers, no em dashes.
+- **Stable and rc** need curated notes: add `release-notes/<version>.md` (an rc uses its final version's file) before tagging. Start with one summary sentence, then `### New`, `### Improved` and `### Fixed` with plain-words bullets, grouped by what the user gets and merged across every beta since the last stable, omitting empty groups. `paseo-kit release-notes --check <tag>` fails such a tag before anything is published.
+- The workflow creates the GitHub release, or updates an existing one, with that body. Preview it with `npx paseo-kit release-notes <tag>`. In-app What's new popups stay major-only; this is GitHub only.
 
 ## Create a release
 
 - Release permission (Tom, 2026-12-08: "Please don't release minor version before me approving the release notes in an rc" / "patch versions are fine, I trust you"). Features and fixes ship as betas (`X.Y.Z-beta.N`, npm `beta` tag) by default; betas need no ask. A minor or major stable (`X.Y.0`, npm `latest`) ships only after an rc (`X.Y.0-rc.N`) carried its final curated notes, was installed, and Tom approved those notes: cut the rc, install it, tell him, and wait. His OK naming the version is not enough on its own; never infer it from a plan. A patch (fixes only) needs no per-version ask: beta first, then tell Tom it shipped. A hotfix is a patch too and needs no ask either (Tom, 2026-12-05: "If it's not that hard I give you perms to release a patch by yourself"); it may skip its own beta when the fixed code already ran live in a beta. Tell Tom after it ships. For this directory-installed plugin, installing merged main on Tom's VM counts as a beta.
-- **Betas.** Tag `vX.Y.Z-beta.N` after bumping `package.json` and its lockfile to that version. `publish-npm.yml` publishes any version containing `-` with `--tag beta` (`scripts/check-dist-tag.mjs`), then verifies after publishing, on the retry path too, that the expected dist-tag points at the version and that a prerelease is never `latest`. Mark the GitHub release as a prerelease (`gh release create vX.Y.Z-beta.N --prerelease --latest=false`). Install with `paseo plugin update paseo-defer --version X.Y.Z-beta.N`. `release-channel.test.mjs` guards the publish command and the post-publish check.
+- **Betas.** Tag `vX.Y.Z-beta.N` after bumping `package.json` and its lockfile to that version. The publish workflow puts it on npm's `beta` dist-tag and marks the GitHub release a prerelease (see Release notes and channels). Install with `paseo plugin update paseo-defer --version X.Y.Z-beta.N`.
 - Ordinary feature and bug-fix PRs do not update the package version, lockfile version, pinned README install commands, tags, or release notes. Do not block an implementation PR because release metadata is absent.
 - After the intended user-facing features, bug fixes, compatibility changes, data migrations, or installer changes have merged, prepare a separate release-only change from the current clean `main`. One release may contain multiple merged PRs. Documentation-only edits normally do not need a release.
 - Only perform versioning, tagging, publishing, and public-install verification when asked to create a release, or for a beta or patch under the permission rule above.
@@ -230,3 +211,12 @@ This repository is public, and so is everything built from it: npm packages, rel
 - A persistent per-item timeline error must never be retried on every refresh. Drop missing-agent journal rows and fingerprints; retry other unchanged payloads at most once a minute.
 
 - Display settings use the kit subscription feed, with a one-minute read only while unavailable. Release the feed on unload. Vendored `client/settings-feed` and `server/settings-feed` must match the pinned kit; edit the kit first.
+
+## Screenshots
+
+Screenshots live in one place, so nobody has to hunt for them and nothing stray ships in the package.
+
+- **README and listing images** (cover, plugin page media, release-note images): `docs/media/`, shipped in the package.
+- **Every other screenshot** (PR evidence, before/after pairs, review renders): `docs/screenshots/<topic>/`, not in
+  package.json `files`. Never `docs/pr/`, `docs/evidence/`, `.github/pr-media/` or a new folder per feature.
+- Both use synthetic data only (see above).

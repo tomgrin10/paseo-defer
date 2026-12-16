@@ -61,6 +61,17 @@ On a phone the popover opens as a bottom sheet and the Deferred screen stacks ea
 - If the session a message waits for is archived or removed, the message is marked **Not sent** with "The target session is gone." An unloaded session still gets it: sending resumes it.
 - With Follow-up installed, a message that wasn't sent also shows in Follow-up's Needs you, with a **Dismiss** button. The row quotes the message's first words and when it was due, so two rows about the same session read differently. Defer's own card and list stay as they are, with or without Follow-up.
 
+## For agents
+
+- `defer_list_messages` lists the agent's own waiting, sending and failed deferred messages. Other agents' queues are
+  never included.
+- `defer_schedule_message` schedules one message to the agent itself: after a delay (up to 30 days), at a set time, or
+  at its provider's usage reset. It uses the same queue and delivery rules as the **Defer** button, and the call shows
+  as a one-line row in the chat. An agent can't schedule messages to other agents.
+
+The tools reach interactive Claude and Codex sessions on their next idle open after Defer is installed or reloaded.
+Set the agent label `plugin-tools/enabled` to `"false"` to turn them off for one agent.
+
 ## Data and access
 
 Paseo plugins run trusted, unsandboxed code on the daemon host. Queued messages and settings live in `$PASEO_HOME/plugin-data/defer/`. The scheduler reuses Paseo's authenticated plugin connection, so a password-protected daemon normally needs no extra setup. Before the host has supplied that connection after a restart, the direct fallback reads `PASEO_PASSWORD`, then `PASEO_PASSWORD_FILE`, then `~/paseo-hub/secrets/daemon-password`, and never logs or stores it.
