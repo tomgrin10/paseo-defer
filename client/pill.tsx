@@ -18,10 +18,10 @@ import { IconSwap } from "./motion";
 import { canObserveAgents, followAgents, type AgentList, type AgentUpdate } from "./agents";
 import { offerComposerDraft, readComposerDraft } from "./handoff";
 import { clearComposerIfUnchanged } from "./host-composer";
-import { DeferPopoverBody, DeferPopoverContent } from "./popover";
+import { DeferPopoverContent } from "./popover";
 import { hostPopoversAreRawCanvas, popoverCanvas } from "./popover-canvas/index";
 import { AGENT_TAG, createDeferComposerItem, readAgentTag, supportsComposerItem } from "./composer-item";
-import { createDeferPillItem, supportsPillItem, type PillItemPopoverProps } from "./pill-item";
+import { createDeferPillItem, supportsPillItem } from "./pill-item";
 import { createFormFactor } from "./form-factor";
 import { notifyDeferChanged, onDeferChanged } from "./refresh";
 
@@ -465,9 +465,9 @@ export function contributeClient(client: PluginClientContext, live?: LiveQueue):
   const itemCapable = supportsComposerItem(client);
   /**
    * Paseo 0.20+ mounts a declarative pill item per visible agent tab, which
-   * reads its own agent from the host's client state. Then nothing here follows
-   * the agent stream: no `agents.list` on mount, no session set, no per-session
-   * registrations. Older hosts keep the stream below.
+   * reads its own agent from the host's client state and reports it here. Then
+   * nothing here follows the agent stream: no `agents.list` on mount, and
+   * `sessions` holds only the sessions on screen. Older hosts keep the stream.
    */
   const pillItems = supportsPillItem(client);
   const formFactor = itemCapable ? createFormFactor() : null;
@@ -850,37 +850,41 @@ export function contributeClient(client: PluginClientContext, live?: LiveQueue):
       })
     : null;
 
-  /** The pill item's popover: the same body the descriptor popover draws. */
-  function PillItemPopover(props: PillItemPopoverProps) {
-    return (
-      <DeferPopoverBody
-        theme={props.theme}
-        layout={props.layout}
-        agentId={props.agentId}
-        close={props.close}
-        openQueue={() => client.openScreen({ screenId: "overview" })}
-        Canvas={Canvas}
-      />
-    );
+  /**
+   * On a pill-item host, the sessions on screen: each mounted item reports its
+   * own, so `sessions` holds exactly the visible live sessions and the usual
+   * reconcile keeps one descriptor pill each. Counted, since a session can be
+   * on screen in two panes at once.
+   */
+  const shown = new Map<string, number>();
+  function noteTag(agentId: string, tag: string | null): void {
+    if (!stopped) tags.set(agentId, tag);
+  }
+  function showSession(agentId: string, workspaceId: string): () => void {
+    if (stopped) return () => undefined;
+    shown.set(agentId, (shown.get(agentId) ?? 0) + 1);
+    sessions.set(agentId, workspaceId);
+    if (readQueue) reconcilePills();
+    let released = false;
+    return () => {
+      if (released || stopped) return;
+      released = true;
+      const left = (shown.get(agentId) ?? 1) - 1;
+      if (left > 0) {
+        shown.set(agentId, left);
+        return;
+      }
+      shown.delete(agentId);
+      sessions.delete(agentId);
+      reconcilePills();
+    };
   }
 
   const removePillItem = pillItems
     ? (client as unknown as { addComposerPillItem(input: { id: string; title: string; Component: unknown }): () => void }).addComposerPillItem({
         id: "defer",
         title: IDLE_TITLE,
-        Component: createDeferPillItem({
-          subscribe: (listener) => store.subscribe(listener),
-          items: (agentId) => store.items(agentId),
-          pillMode: () => (readQueue ? pillMode : null),
-          subscribeItemMode: (listener) => formFactor?.subscribe(listener) ?? (() => undefined),
-          itemMode,
-          tags: itemCapable,
-          tag: tagSession,
-          label: labelFor,
-          title: titleFor,
-          Icon: PillIcon,
-          Popover: PillItemPopover,
-        }),
+        Component: createDeferPillItem({ tagged: noteTag, show: showSession }),
       })
     : null;
 
@@ -902,6 +906,7 @@ export function contributeClient(client: PluginClientContext, live?: LiveQueue):
     for (const entry of registered.values()) entry.pill.remove();
     registered.clear();
     sessions.clear();
+    shown.clear();
     workspaceOf.clear();
     live?.placeAgents(workspaceOf);
     store.hidePreview();

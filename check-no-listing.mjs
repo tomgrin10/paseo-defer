@@ -7,13 +7,15 @@
  * What only this check sees:
  * - no `agents.list`, `agents.subscribe` or `workspaces.list` on mount, across
  *   a queue poll, a refresh and cleanup, in either layout;
- * - one pill item registered, and no per-session `addComposerPill`;
- * - the item draws the pill for a live session in each `pillMode` on a phone,
- *   nothing on a closed session, nothing on a wide window (the composer control
- *   owns it there) and nothing before the saved mode is read;
+ * - one pill item registered; a mounted item puts a descriptor pill on its own
+ *   live session (only the sessions on screen), in each `pillMode` on a phone,
+ *   none on a closed session, on a wide window (the composer control owns it
+ *   there) or before the saved mode is read, and takes it away on unmount;
+ * - the pill's `title` is the live summary ("2 deferred · next …"), which the
+ *   host shows as the phone sheet's title, and follows the queue: a pill
+ *   item's own sheet title is its fixed registration title;
  * - an untagged live session is tagged with its own id exactly once, a tagged
  *   or closed one never;
- * - the pill's popover is Defer's popover body for that session;
  * - the row badge places waiting messages through `useAgents`;
  * - cleanup removes the item.
  */
@@ -30,13 +32,32 @@ const check = (condition, description) => {
 };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Effects run straight away, so a render's tagging is visible to the check. */
+/**
+ * Effects run straight away, so a render's work is visible to the check, and
+ * their cleanups are kept per mounted item so the check can unmount it.
+ */
+let effects = null;
+function mount(fn) {
+  const previous = effects;
+  effects = [];
+  try {
+    return { tree: fn(), cleanups: effects };
+  } finally {
+    effects = previous;
+  }
+}
+const unmount = (mounted) => {
+  for (const cleanup of mounted.cleanups.splice(0)) if (typeof cleanup === "function") cleanup();
+};
 const react = {
   useCallback: (fn) => fn,
   useState: (initial) => [typeof initial === "function" ? initial() : initial, () => undefined],
   useMemo: (fn) => fn(),
   useRef: (value) => ({ current: value }),
-  useEffect: (fn) => void fn(),
+  useEffect: (fn) => {
+    const cleanup = fn();
+    effects?.push(cleanup);
+  },
   useLayoutEffect: (fn) => void fn(),
   useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
   createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
@@ -46,7 +67,6 @@ const react = {
 /** The host's replica: what `useAgent`/`useAgents` read. */
 const replica = { agents: [] };
 
-const COMPOSER_PILL = function HostComposerPill() { return null; };
 const BADGE = function HostWorkspaceRowBadge() { return null; };
 
 const STUBS = {
@@ -78,7 +98,6 @@ const STUBS = {
     TextInput: () => null,
     ScrollView: () => null,
     useToast: () => ({ show() {}, error() {} }),
-    ComposerPill: COMPOSER_PILL,
     WorkspaceRowBadge: BADGE,
   },
 };
@@ -91,9 +110,8 @@ async function loadGraph() {
       `export { contributeClient } from "./client/pill";`,
       `export { contributeRowBadge } from "./client/row-badge";`,
       `export { createLiveQueue } from "./client/live";`,
-      `export { DeferPopoverBody } from "./client/popover";`,
       `export { notifyDeferChanged } from "./client/refresh";`,
-      `export { pillLabel } from "./shared/format";`,
+      `export { pillLabel, deferredTitle } from "./shared/format";`,
       ``,
     ].join("\n"),
   );
@@ -138,7 +156,7 @@ function deferred(id, agentId, dueInMs) {
 
 /** A Paseo 0.20+ host that counts every listing a plugin sends. */
 function createHost({ items, pillMode }) {
-  const host = { sent: [], pills: 0, pillItems: [], removedPillItems: 0, badges: [], tags: [] };
+  const host = { sent: [], pills: new Map(), registrations: 0, pillItems: [], removedPillItems: 0, badges: [], tags: [] };
   const listing = (name) => async () => {
     host.sent.push(name);
     return { entries: [], pageInfo: { hasMore: false, nextCursor: null }, subscription: { subscribe: () => () => undefined, async release() {} } };
@@ -168,9 +186,19 @@ function createHost({ items, pillMode }) {
     },
     openScreen() {},
     openPanel() {},
-    addComposerPill() {
-      host.pills += 1;
-      return { update() {}, remove() {} };
+    addComposerPill(contribution) {
+      host.registrations += 1;
+      const pill = { ...contribution, button: { ...contribution.button } };
+      host.pills.set(contribution.agentId, pill);
+      return {
+        update(patch) {
+          Object.assign(pill.button, patch);
+          if (patch.title !== undefined) pill.title = patch.title;
+        },
+        remove() {
+          if (host.pills.get(contribution.agentId) === pill) host.pills.delete(contribution.agentId);
+        },
+      };
     },
     addComposerItem() {
       return () => undefined;
@@ -202,10 +230,9 @@ function setWidth(width) {
   });
 }
 
-function pillOf(Item, agentId, opened = []) {
-  const tree = Item({ ...HOST_PROPS, workspaceId: "ws-1", agentId, openScreen() {}, openPopover: (Content) => opened.push(Content) });
-  return tree?.type === COMPOSER_PILL ? tree.props : tree;
-}
+/** Mounts the pill item the host would put on one visible agent tab. */
+const mountItem = (Item, agentId, workspaceId = "ws-1") =>
+  mount(() => Item({ ...HOST_PROPS, workspaceId, agentId, openScreen() {}, openPopover() {} }));
 
 function badgeFor(Item, workspaceId) {
   let node = Item({ ...HOST_PROPS, workspaceId });
@@ -219,9 +246,15 @@ try {
     { id: "agent-1", workspaceId: "ws-1", status: "idle", metadata: {} },
     { id: "agent-2", workspaceId: "ws-1", status: "running", metadata: { "defer.agentId": "agent-2" } },
     { id: "agent-3", workspaceId: "ws-2", status: "closed", metadata: {} },
+    { id: "agent-4", workspaceId: "ws-3", status: "idle", metadata: {} },
   ];
-  let queue = [deferred("d1", "agent-2", 12 * 60_000), deferred("d2", "agent-3", 3 * 3_600_000)];
+  let queue = [
+    deferred("d1", "agent-2", 12 * 60_000),
+    deferred("d2", "agent-2", 3 * 3_600_000),
+    deferred("d3", "agent-3", 3 * 3_600_000),
+  ];
   let mode = "always";
+  const forAgent = (agentId) => queue.filter((d) => d.agentId === agentId);
 
   // A phone: the pill, not the composer control, is Defer's control.
   setWidth(390);
@@ -232,36 +265,55 @@ try {
 
   check(host.pillItems.length === 1, `one composer pill item is registered (got ${host.pillItems.length})`);
   const Item = host.pillItems[0]?.Component ?? (() => null);
-  check(pillOf(Item, "agent-1") === null, "before the saved mode is read, the item draws nothing");
+  // agent-4 is never on screen: it must get no pill.
+  const on1 = mountItem(Item, "agent-1");
+  const on2 = mountItem(Item, "agent-2");
+  const on3 = mountItem(Item, "agent-3", "ws-2");
+  check(on1.tree === null, "the pill item itself draws nothing");
+  check(host.pills.size === 0, "before the saved mode is read, no pill is registered");
 
   await wait(50);
   graph.notifyDeferChanged();
   await wait(400);
 
-  const idle = pillOf(Item, "agent-1");
-  check(idle?.label === "Defer", `a live session with nothing waiting reads "Defer" (got ${JSON.stringify(idle?.label)})`);
-  const busy = pillOf(Item, "agent-2");
-  check(busy?.label === graph.pillLabel([queue[0]]), `a session with a message waiting reads like the pill (got ${busy?.label})`);
-  check(typeof busy?.icon === "function" && busy.icon === pillOf(Item, "agent-2")?.icon, "the icon is one stable component per session");
-  check(pillOf(Item, "agent-3") === null, "a closed session draws no pill");
+  const idle = host.pills.get("agent-1");
+  check(idle?.button?.label === "Defer", `a live session with nothing waiting reads "Defer" (got ${JSON.stringify(idle?.button?.label)})`);
+  check(idle?.button?.title === "Defer a message to this session", `its sheet title is the idle title (got ${idle?.button?.title})`);
+  const busy = host.pills.get("agent-2");
+  check(busy?.button?.label === graph.pillLabel(forAgent("agent-2")), `a session with messages waiting reads like the pill (got ${busy?.button?.label})`);
+  check(
+    busy?.button?.title === graph.deferredTitle(forAgent("agent-2")) && /^2 deferred · next /.test(busy?.button?.title ?? ""),
+    `the phone sheet title is the live summary "2 deferred · next …" (got ${busy?.button?.title})`,
+  );
+  check(busy?.workspaceId === "ws-1" && busy?.agentId === "agent-2", "the pill sits on its own session's composer");
+  check(busy?.button?.behavior?.kind === "popover" && typeof busy.button.behavior.Content === "function", "pressing the pill opens Defer's popover");
+  check(!host.pills.has("agent-3"), "a closed session draws no pill");
+  check(!host.pills.has("agent-4"), "a session that is not on screen gets no pill");
 
-  const opened = [];
-  pillOf(Item, "agent-2", opened)?.onPress();
-  const Popover = opened[0];
-  const body = typeof Popover === "function" ? Popover({ ...HOST_PROPS, workspaceId: "ws-1", agentId: "agent-2", close() {}, openScreen() {} }) : null;
-  check(body?.type === graph.DeferPopoverBody && body.props.agentId === "agent-2", "pressing the pill opens Defer's popover for that session");
+  queue = queue.filter((d) => d.id !== "d1");
+  graph.notifyDeferChanged();
+  await wait(400);
+  check(host.pills.get("agent-2")?.button?.title === graph.deferredTitle(forAgent("agent-2")), "the sheet title follows the queue");
 
   const tagged = host.tags.map((t) => t.agentId);
   check(tagged.length === 1 && tagged[0] === "agent-1", `only the untagged live session is tagged (got ${JSON.stringify(tagged)})`);
   check(host.tags[0]?.patch?.["defer.agentId"] === "agent-1", "the tag is the session's own id");
-  pillOf(Item, "agent-1");
+  unmount(mountItem(Item, "agent-1"));
   check(host.tags.length === 1, "a session is tagged once per client");
+  check(host.pills.has("agent-1"), "a second pane on the same session leaving keeps the first pane's pill");
+
+  unmount(on1);
+  check(!host.pills.has("agent-1"), "a session leaving the screen loses its pill");
+  const back1 = mountItem(Item, "agent-1");
 
   mode = "waiting";
   graph.notifyDeferChanged();
   await wait(400);
-  check(pillOf(Item, "agent-1") === null, "waiting-only: a session with nothing waiting draws nothing");
-  check(pillOf(Item, "agent-2")?.label === graph.pillLabel([queue[0]]), "waiting-only: a session with a message keeps its pill");
+  check(!host.pills.has("agent-1"), "waiting-only: a session with nothing waiting draws nothing");
+  check(host.pills.has("agent-2"), "waiting-only: a session with a message keeps its pill");
+  queue = [deferred("d1", "agent-2", 12 * 60_000), deferred("d3", "agent-3", 3 * 3_600_000)];
+  graph.notifyDeferChanged();
+  await wait(400);
 
   // Row badge: placed from client state.
   const Badge = host.badges[0]?.Component ?? (() => null);
@@ -273,12 +325,15 @@ try {
   await wait(400);
   check(badgeFor(Badge, "ws-1") === null, "once nothing waits, the row draws nothing");
 
-  check(host.pills === 0, `no per-session composer pill is registered (got ${host.pills})`);
   check(host.sent.length === 0, `no listing is sent on mount or refresh (sent ${JSON.stringify(host.sent)})`);
 
+  unmount(on2);
+  unmount(on3);
+  unmount(back1);
   stopPill();
   stopBadge();
   check(host.removedPillItems === 1, "cleanup removes the pill item");
+  check(host.pills.size === 0, "no pill is left registered after cleanup");
   check(host.sent.length === 0, `no listing is sent on cleanup (sent ${JSON.stringify(host.sent)})`);
 
   // A wide window: the composer control is Defer's control; the item only tags.
@@ -289,9 +344,12 @@ try {
   graph.notifyDeferChanged();
   await wait(400);
   const WideItem = wide.pillItems[0]?.Component ?? (() => null);
-  check(pillOf(WideItem, "agent-1") === null, "wide: the pill item draws nothing (the composer control is there)");
+  const wideOn = mountItem(WideItem, "agent-1");
+  await wait(400);
+  check(wide.pills.size === 0, "wide: no pill (the composer control is there)");
   check(wide.tags.length === 1 && wide.tags[0].agentId === "agent-1", "wide: the untagged session is still tagged for the composer control");
   check(wide.sent.length === 0, `wide: no listing is sent (sent ${JSON.stringify(wide.sent)})`);
+  unmount(wideOn);
   stopWide();
 } catch (error) {
   failures.push(`check crashed: ${error?.stack ?? error}`);
