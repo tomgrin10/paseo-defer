@@ -7,12 +7,28 @@ import type { DaemonClient } from "./daemon";
 export const DEFERRED_WORKSPACE_LABEL = { name: "Deferred", color: "blue" as const };
 type Connect = <T>(work: (client: DaemonClient) => Promise<T>) => Promise<T>;
 
+/**
+ * How often an unchanged waiting set is still re-placed, to follow a session
+ * that moved workspace without any queue change. Everything else that can
+ * change the labels (a queue write, a handler, a hook) asks for a full pass.
+ */
+export const REPLACE_MS = 10 * 60_000;
+
 /** Label delivery runs separately from queue changes and message delivery. */
 export class WorkspaceLabels {
   private pending: Promise<void> | null = null;
   private dirty = false;
   private stopped = false;
   private clients = new Set<DaemonClient>();
+  /**
+   * Assignments the daemon acknowledged, kept across passes so an assigned
+   * label is not re-sent (and re-broadcast to every client) on every pass.
+   * A lost acknowledgement never lands here, so it is retried; ownership
+   * itself lives in `workspace-labels.json`, written before each assignment.
+   */
+  private acknowledged = new Set<string>();
+  /** The waiting agents the last successful pass labelled, and when it ran. */
+  private settled: { signature: string; at: number } | null = null;
   error: string | null = null;
 
   constructor(
@@ -21,17 +37,34 @@ export class WorkspaceLabels {
     private connect: Connect,
   ) {}
 
+  /**
+   * The engine's tick: a full pass only when the waiting agents changed since
+   * the last successful pass, the last pass failed, or `REPLACE_MS` passed.
+   * An unchanged queue opens no connection and sends no label.
+   */
+  async refreshIfChanged(now = Date.now()): Promise<void> {
+    if (this.stopped) return;
+    if (this.pending) return this.pending;
+    const settled = this.settled;
+    if (settled !== null && this.error === null && now - settled.at < REPLACE_MS &&
+      signatureOf(await this.list()) === settled.signature) return;
+    return this.refresh();
+  }
+
   refresh(): Promise<void> {
     if (this.stopped) return Promise.resolve();
     this.dirty = true;
     if (this.pending) return this.pending;
     this.pending = (async () => {
       try {
+        let signature: string;
         do {
           this.dirty = false;
+          signature = signatureOf(await this.list());
           await this.reconcile();
         } while (this.dirty && !this.stopped);
         this.error = null;
+        if (!this.stopped) this.settled = { signature, at: Date.now() };
       } catch {
         if (this.stopped) return;
         const message = "Workspace labels are awaiting delivery; queued messages are unchanged.";
@@ -99,7 +132,7 @@ export class WorkspaceLabels {
         if (agent?.workspaceId) workspaces.set(agentId, agent.workspaceId);
       }
     });
-    const acknowledged = new Set<string>();
+    const acknowledged = this.acknowledged;
     for (let i = 0; i < 400 && !this.stopped; i++) {
       // Re-read after each acknowledgement so cancellation during a slow RPC
       // removes the label again, while another waiting session keeps it.
@@ -123,6 +156,7 @@ export class WorkspaceLabels {
       if (this.stopped) return; // Cleanup may have closed or skipped the RPC; retain ownership for restart.
       if (assigned) acknowledged.add(workspaceId);
       else {
+        acknowledged.delete(workspaceId);
         managed = managed.filter(id => id !== workspaceId);
         await this.writeManaged(managed);
       }
@@ -134,4 +168,10 @@ export class WorkspaceLabels {
     await Promise.all([...this.clients].map(client => client.close().catch(() => undefined)));
     await this.pending;
   }
+}
+
+/** The waiting agents, order-free: what decides which workspaces carry the label. */
+function signatureOf(items: readonly Deferred[]): string {
+  const agents = new Set(items.filter(item => item.state === "pending" || item.state === "sending").map(item => item.agentId));
+  return [...agents].sort().join("\n");
 }

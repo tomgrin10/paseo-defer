@@ -20,6 +20,7 @@ import {
   releasePaseo,
   rememberPaseo,
   withDaemon,
+  withLabelDaemon,
 } from "./server/daemon";
 import { createDeferredItem, updateDeferredItem } from "./server/queue";
 import { settings } from "./server/settings";
@@ -31,7 +32,7 @@ import { settleGoneTarget } from "./server/settle-gone";
 import { lifecycle } from "./shared/lifecycle";
 
 export default function contribute(server: PluginServerContext) {
-  const labels = new WorkspaceLabels(dataDir(), () => store.list(), withDaemon);
+  const labels = new WorkspaceLabels(dataDir(), () => store.list(), withLabelDaemon);
   const timeline = new DeferredTimeline(dataDir(), () => store.list(), settleGoneTarget);
   const usePaseo = (paseo: PluginHandlerContext["paseo"]) => {
     rememberPaseo(paseo);
@@ -45,7 +46,7 @@ export default function contribute(server: PluginServerContext) {
   const attention = deferAttention(defaultCaller(withDaemon as never));
   observeWrites(items => attention.observe(items));
   void store.list().then(items => attention.observe(items), () => undefined);
-  lifecycle.refreshLabels = () => labels.refresh();
+  lifecycle.refreshLabels = () => labels.refreshIfChanged();
   lifecycle.refreshTimeline = () => timeline.refresh();
   const removeStarted = server.on("agent.turn_started", (_, { paseo }) => usePaseo(paseo));
   const removeEnded = server.on("agent.turn_ended", (_, { paseo }) => usePaseo(paseo));

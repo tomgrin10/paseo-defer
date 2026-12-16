@@ -77,7 +77,13 @@ interface AuthenticatedPaseo {
   providers: {
     listUsage(): ReturnType<DaemonClient["listProviderUsage"]>;
   };
+  /** Newer hosts: a workspace handle that can assign a label by name (`LabelWorkspaces`). */
+  workspaces?: unknown;
 }
+
+type LabelWorkspaces = {
+  ref?(workspaceId: string): { setLabel?(name: string, options: { assigned: boolean }): Promise<unknown> } | undefined;
+};
 
 /**
  * The plugin host owns this API and has already authenticated its connection.
@@ -191,6 +197,32 @@ async function resolveUrl(): Promise<string> {
   }
   cachedUrl = `ws://${listen ?? "127.0.0.1:6767"}/ws`;
   return cachedUrl;
+}
+
+/**
+ * Workspace labels over the authenticated host API when it can assign them
+ * (`workspaces.ref(id).setLabel`), so a label pass opens no connection of its
+ * own; otherwise, and before any handler or hook has run, the short-lived
+ * direct connection. The host assigns by name and keeps an existing label's
+ * colour, so the label Defer created keeps its blue.
+ */
+export async function withLabelDaemon<T>(work: (client: DaemonClient) => Promise<T>): Promise<T> {
+  const paseo = authenticatedPaseo;
+  const workspaces = paseo?.workspaces as LabelWorkspaces | undefined;
+  const ref = workspaces?.ref;
+  if (paseo === null || typeof ref !== "function") return withDaemon(work);
+  return work({
+    ...fromPaseo(paseo),
+    async setWorkspaceLabel(input) {
+      const handle = ref.call(workspaces, input.workspaceId);
+      if (typeof handle?.setLabel === "function") return handle.setLabel(input.label.name, { assigned: input.assigned });
+      // A host whose handle cannot assign labels: this one call goes direct.
+      return withDaemon(async client => {
+        if (!client.setWorkspaceLabel) throw new Error("Workspace labels are unavailable.");
+        return client.setWorkspaceLabel(input);
+      });
+    },
+  });
 }
 
 /** Runs `work` against a connection that is always closed before returning. */
