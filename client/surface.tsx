@@ -1,7 +1,7 @@
 import { type PluginScreenProps, useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
 import {
   cancelDeferred,
@@ -9,6 +9,7 @@ import {
   createDeferred,
   deleteDeferred,
   listDeferred,
+  mergeListed,
   listSessions,
   updateDeferred,
   type Deferred,
@@ -86,9 +87,15 @@ export function DeferOverview({ theme, layout, navigation, openSettings }: Plugi
   // recently active one stands in until a target is picked.
   const usageId = targetId ?? rows[0]?.id ?? null;
   const queryKey = ["defer", "all", usageId];
+  const lastRead = useRef<Awaited<ReturnType<typeof list>> | undefined>(undefined);
   const queue = useQuery({
     queryKey,
-    queryFn: () => list(usageId === null ? {} : { usageAgentId: usageId }),
+    // Every message ever sent is listed here, so the list is only sent again when it changed.
+    queryFn: async () => {
+      const had = lastRead.current;
+      const next = await list({ since: had?.version ?? "", ...(usageId === null ? {} : { usageAgentId: usageId }) });
+      return (lastRead.current = mergeListed(had, next));
+    },
     refetchInterval: 10_000,
     // Picking a target only changes whose usage window is read; keep the list on screen meanwhile.
     placeholderData: (previous) => previous,

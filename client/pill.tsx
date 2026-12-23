@@ -774,7 +774,7 @@ export function contributeClient(client: PluginClientContext, live?: LiveQueue):
       // The subscription keeps the session set current afterwards. An
       // observation brings its own snapshot, so only the legacy path reads.
       if (!pillItems && !listedSessions && !observing) await loadSessions();
-      const { items, settings } = await client.rpc(listDeferred, {});
+      const { items, settings } = await client.rpc(listDeferred, { waiting: true });
       if (stopped) return;
       pillMode = settings.pillMode;
       live?.publish(items);

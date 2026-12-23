@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { contributeAgentTools } from "./server/native-tools";
 import { registerSettingsFeed } from "./server/settings-feed/index";
 import { displayFeed, displayPreferences } from "./shared/display";
@@ -8,6 +9,7 @@ import {
   deleteDeferred,
   createDeferred,
   listDeferred,
+  listedItems,
   listTimelineDeferred,
   listSessions,
   updateDeferred,
@@ -52,7 +54,7 @@ export default function contribute(server: PluginServerContext) {
   const removeEnded = server.on("agent.turn_ended", (_, { paseo }) => usePaseo(paseo));
   void labels.refresh();
   const stopDisplayFeed = registerSettingsFeed(server, displayFeed, server.registerSettings(displayPreferences));
-  server.handle(listDeferred, async ({ agentId, usageAgentId }, { paseo }) => {
+  server.handle(listDeferred, async ({ agentId, usageAgentId, waiting, since }, { paseo }) => {
     void usePaseo(paseo);
     const all = await store.list();
     const items = agentId === undefined ? all : all.filter((item) => item.agentId === agentId);
@@ -67,7 +69,7 @@ export default function contribute(server: PluginServerContext) {
       usageError = error instanceof Error ? error.message : String(error);
     }
     items.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-    return { items, sessionResetsAt, sessionUsedPct, usageError, settings: await settings.read() };
+    return { ...listedItems(items, { waiting, since }, (text) => createHash("sha256").update(text).digest("hex").slice(0, 16)), sessionResetsAt, sessionUsedPct, usageError, settings: await settings.read() };
   });
 
   server.handle(listTimelineDeferred, async ({ agentId }, { paseo }) => {

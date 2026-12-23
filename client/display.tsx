@@ -39,7 +39,7 @@ function DisplaySettings({ theme }: PluginSurfaceProps) {
   const list = useRpc(listDeferred);
   const savePill = useRpc(updateSettings);
   const queryClient = useQueryClient();
-  const prefs = useQuery({ queryKey: ["defer", "prefs"], queryFn: () => list({}) });
+  const prefs = useQuery({ queryKey: ["defer", "prefs"], queryFn: () => list({ waiting: true }) });
   const [pillProblem, setPillProblem] = useState<string | null>(null);
   const [pendingMode, setPendingMode] = useState<PillMode | null>(null);
   const values = settings.status === "ready" ? settings.values : undefined;
