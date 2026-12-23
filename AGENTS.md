@@ -212,6 +212,7 @@ This repository is public, and so is everything built from it: npm packages, rel
 
 - A persistent per-item timeline error must never be retried on every refresh. Drop missing-agent journal rows and fingerprints; retry other unchanged payloads at most once a minute.
 
+- Invariant (`small-list`): the app's standing `defer.list` reads ask for `waiting` messages only, and the open Deferred screen sends `since`, so its whole list is sent again only when it changed. Sent messages pile up with their full text (113 KB a read at 140 of them, 2026-12-23). A bare call still gets everything. Test: `small-list.test.mjs`.
 - Display settings use the kit subscription feed, with a one-minute read only while unavailable. Release the feed on unload. Vendored `client/settings-feed` and `server/settings-feed` must match the pinned kit; edit the kit first.
 
 ## Screenshots

@@ -44,6 +44,19 @@ export type Settings = z.infer<typeof SettingsSchema>;
 
 export const DEFAULT_SETTINGS: Settings = SettingsSchema.parse({});
 
+/** What one `defer.list` call gets of the sorted items (invariant `small-list`). */
+export function listedItems(items: readonly Deferred[], input: { waiting?: boolean; since?: string }, hash: (text: string) => string): { items: Deferred[]; version?: string; unchanged?: boolean } {
+  const wanted = input.waiting === true ? items.filter((item) => item.state === "pending" || item.state === "sending") : [...items];
+  if (input.since === undefined) return { items: wanted };
+  const version = hash(JSON.stringify(wanted));
+  return version === input.since ? { items: [], version, unchanged: true } : { items: wanted, version };
+}
+
+/** The items a view shows after an answer to `since`: the ones it had when nothing changed. */
+export function mergeListed<T extends { items: Deferred[]; unchanged?: boolean }>(previous: { items: Deferred[] } | undefined, next: T): T {
+  return next.unchanged === true && previous !== undefined ? { ...next, items: previous.items } : next;
+}
+
 /** A session a message can be deferred to, as shown in the picker. */
 export const SessionSchema = z.object({
   id: z.string(),
@@ -74,9 +87,16 @@ export const listDeferred = defineRpc({
     agentId: z.string().optional(),
     /** Session whose provider usage should label the composer, without filtering rows. */
     usageAgentId: z.string().optional(),
+    /** Only what still waits: all the pill, the row badges and the settings need. */
+    waiting: z.boolean().optional(),
+    /** The `version` of the items the caller has ("" for none): unchanged items aren't sent again. */
+    since: z.string().optional(),
   }),
   output: z.object({
     items: z.array(DeferredSchema),
+    /** In an answer to `since`: which items these are, and whether they are the ones the caller has (`items` is then empty). */
+    version: z.string().optional(),
+    unchanged: z.boolean().optional(),
     /** Next provider window reset, so the UI can label the sessionReset option. */
     sessionResetsAt: z.string().nullable(),
     /** Share of that window already used (0–100). Optional so older daemons still parse. */
