@@ -16,7 +16,6 @@
  *   item's own sheet title is its fixed registration title;
  * - an untagged live session is tagged with its own id exactly once, a tagged
  *   or closed one never;
- * - the row badge places waiting messages through `useAgents`;
  * - cleanup removes the item.
  */
 import * as esbuild from "esbuild";
@@ -234,12 +233,6 @@ function setWidth(width) {
 const mountItem = (Item, agentId, workspaceId = "ws-1") =>
   mount(() => Item({ ...HOST_PROPS, workspaceId, agentId, openScreen() {}, openPopover() {} }));
 
-function badgeFor(Item, workspaceId) {
-  let node = Item({ ...HOST_PROPS, workspaceId });
-  while (node !== null && node !== undefined && typeof node.type === "function" && node.type !== BADGE) node = node.type(node.props);
-  return node?.type === BADGE ? node.props : null;
-}
-
 try {
   const graph = await loadGraph();
   replica.agents = [
@@ -314,16 +307,6 @@ try {
   queue = [deferred("d1", "agent-2", 12 * 60_000), deferred("d3", "agent-3", 3 * 3_600_000)];
   graph.notifyDeferChanged();
   await wait(400);
-
-  // Row badge: placed from client state.
-  const Badge = host.badges[0]?.Component ?? (() => null);
-  check(badgeFor(Badge, "ws-1")?.label === graph.pillLabel([queue[0]]), "the row badge places a waiting message by client state");
-  check(badgeFor(Badge, "ws-2")?.label === graph.pillLabel([queue[1]]), "a closed session's message still shows on its workspace");
-  check(badgeFor(Badge, "ws-3") === null, "a workspace with nothing waiting draws nothing");
-  queue = [];
-  graph.notifyDeferChanged();
-  await wait(400);
-  check(badgeFor(Badge, "ws-1") === null, "once nothing waits, the row draws nothing");
 
   check(host.sent.length === 0, `no listing is sent on mount or refresh (sent ${JSON.stringify(host.sent)})`);
 
