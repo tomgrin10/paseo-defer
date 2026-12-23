@@ -32,7 +32,7 @@
     "typecheck": "tsc --noEmit",
     "check": "node check-bundles.mjs && node check-format.mjs && node check-engine.mjs && node check-labels.mjs && node check-label-churn.mjs && node check-timeline.mjs && node check-delivery.mjs && node check-daemon-auth.mjs && node check-composer.mjs && node check-send-now.mjs && node check-handoff.mjs && node check-slash.mjs && node check-pill.mjs && node check-composer-item.mjs && node check-row-badge.mjs && node check-no-listing.mjs && node check-attention.mjs && node check-gitinstall.mjs && node check-teardown.mjs",
     "test": "npm run check",
-    "verify": "npm run typecheck && npm test && node --test button-visibility.test.mjs && node --test --experimental-strip-types agent-tools.test.mjs && node --test native-tools.test.mjs && node --test display-feed.test.mjs && node --test --experimental-strip-types small-list.test.mjs && paseo-kit vendor --check settings-feed-client client/settings-feed && paseo-kit vendor --check settings-feed-server server/settings-feed && paseo-kit vendor --check call-plugin server/call-plugin && paseo-kit vendor --check popover-canvas client/popover-canvas"
+    "verify": "npm run typecheck && npm test && node --test button-visibility.test.mjs && node --test --experimental-strip-types agent-tools.test.mjs && node --test native-tools.test.mjs && node --test display-feed.test.mjs && node --test --experimental-strip-types small-list.test.mjs && node --test row-rows.test.mjs && paseo-kit vendor --check settings-feed-client client/settings-feed && paseo-kit vendor --check settings-feed-server server/settings-feed && paseo-kit vendor --check call-plugin server/call-plugin && paseo-kit vendor --check popover-canvas client/popover-canvas"
   },
   "devDependencies": {
     "@babel/parser": "^8.0.4",
@@ -45,6 +45,7 @@
     "paseo-plugin-kit": "github:tomgrin10/paseo-plugin-kit#v0.5.0",
     "react": "19.1.10",
     "react-native": "0.81.6",
+    "react-test-renderer": "19.1.0",
     "typescript": "^5.9.3",
     "zod": "^4.6.7"
   }

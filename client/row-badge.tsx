@@ -1,12 +1,13 @@
 import * as clientApi from "@getpaseo/plugin/client";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import * as uiApi from "@getpaseo/plugin/client/ui";
-import type { ComponentType } from "react";
+import { useMemo, type ComponentType } from "react";
 import type { Deferred } from "../shared/defer";
 import { deferredTitle, pillLabel } from "../shared/format";
 import { useNow } from "./kit";
 import { useLiveQueue, type LiveQueue } from "./live";
 import { supportsPillItem } from "./pill-item";
+import { createKeeper, createRowViews } from "./row-store";
 
 /**
  * Paseo 0.17.1's workspace-row badge: on each sidebar workspace row, the
@@ -15,9 +16,10 @@ import { supportsPillItem } from "./pill-item";
  *
  * It reads the live queue the pill's poll already publishes, so it adds no
  * poll. Where each message's session lives comes from the host's client state
- * (`useAgents`) on a host with pill items, where the pill follows no agent
- * stream; on an older host, from the stream the pill already follows. Neither
- * sends a request.
+ * (`useAgents`, once for all rows) on a host with pill items, where the pill
+ * follows no agent stream; on an older host, from the stream the pill already
+ * follows. Neither sends a request, and a row draws again only when its own
+ * messages changed (`row-costs-nothing`, `client/row-store.tsx`).
  * Hiding it is the host's own Show menu toggle (the contribution's `title`).
  */
 
@@ -62,38 +64,59 @@ export function contributeRowBadge(client: PluginClientContext, live: LiveQueue)
     return <Badge icon="Clock" label={pillLabel(items, now)} tone="muted" accessibilityLabel={deferredTitle(items, now)} />;
   }
 
+  const hostState = supportsPillItem(client);
+  /** On a host with client state: the workspace of each session something waits for. */
+  let placed: ReadonlyMap<string, string> = new Map();
+  const views = createRowViews<readonly Deferred[]>((workspaceId) => {
+    const items = hostState ? live.waiting().filter((item) => placed.get(item.agentId) === workspaceId) : live.forWorkspace(workspaceId);
+    return items.length === 0 ? null : items;
+  }, (a, b) => JSON.stringify(a) === JSON.stringify(b));
+
   function DeferredRowBadge({ workspaceId }: RowBadgeItemProps) {
-    useLiveQueue(live);
-    const items = live.forWorkspace(workspaceId);
-    return items.length === 0 ? null : <Waiting items={items} />;
+    const items = views.useView(workspaceId);
+    return items === null ? null : <Waiting items={items} />;
   }
 
-  type UseAgents = (query: { where(agent: { id: string; workspaceId: string }): boolean }) => readonly { id: string }[];
+  type AgentGroups = readonly { key: string; items: readonly { id: string }[] }[];
+  type UseAgents = (query: { where(agent: { id: string }): boolean; groupBy(agent: { workspaceId: string }): string }) => AgentGroups;
   const useAgents = (clientApi as unknown as { useAgents?: UseAgents }).useAgents as UseAgents;
 
-  /** Only mounted while something waits anywhere, so an idle sidebar reads no agents. */
-  function PlacedWaiting({ workspaceId }: RowBadgeItemProps) {
-    useLiveQueue(live);
-    const waiting = live.waiting();
-    const waitingFor = new Set(waiting.map((item) => item.agentId));
-    const here = useAgents({ where: (agent) => waitingFor.has(agent.id) && agent.workspaceId === workspaceId });
-    const ids = new Set(here.map((ref) => ref.id));
-    const items = waiting.filter((item) => ids.has(item.agentId));
-    return items.length === 0 ? null : <Waiting items={items} />;
-  }
+  const keeper = createKeeper<ReadonlyMap<string, string>>({
+    useReading() {
+      useLiveQueue(live);
+      const waitingFor = new Set(live.waiting().map((item) => item.agentId));
+      const groups = useAgents({ where: (agent) => waitingFor.has(agent.id), groupBy: (agent) => agent.workspaceId });
+      return useMemo(() => new Map(groups.flatMap(({ key, items }) => items.map((ref) => [ref.id, key] as const))), [groups]);
+    },
+    // Only while something waits anywhere, so an idle sidebar reads no agents.
+    needed: () => live.waiting().length > 0,
+    publish(reading) {
+      placed = reading;
+      views.update();
+    },
+  });
 
   function ClientStateRowBadge({ workspaceId }: RowBadgeItemProps) {
-    useLiveQueue(live);
-    return live.waiting().length === 0 ? null : <PlacedWaiting workspaceId={workspaceId} />;
+    return (
+      <>
+        <keeper.Slot />
+        <DeferredRowBadge workspaceId={workspaceId} />
+      </>
+    );
   }
 
+  const unsubscribe = live.subscribe(() => {
+    keeper.update();
+    views.update();
+  });
   const remove = (client as unknown as RowBadgeHost).addWorkspaceRowBadgeItem({
     id: ROW_BADGE_ID,
     title: ROW_BADGE_TITLE,
     icon: "Clock",
-    Component: supportsPillItem(client) ? ClientStateRowBadge : DeferredRowBadge,
+    Component: hostState ? ClientStateRowBadge : DeferredRowBadge,
   });
   return () => {
+    unsubscribe();
     if (typeof remove === "function") remove();
   };
 }
