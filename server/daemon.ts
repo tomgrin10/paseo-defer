@@ -16,6 +16,8 @@ import { isTargetGoneError } from "./target-gone";
  */
 const CONNECT_TIMEOUT_MS = 10_000;
 
+type SendOptions = ReturnType<typeof deferralOptions> & { activeTurnBehavior?: "queue" };
+
 /** The fields of one agent snapshot the plugin reads; every daemon payload carries them. */
 interface AgentLookup {
   workspaceId?: string | null;
@@ -50,7 +52,7 @@ export interface DaemonClient {
   }>;
   fetchAgent?(agentId: string): Promise<{ agent: AgentLookup } | null>;
   setWorkspaceLabel?(input: { workspaceId: string; label: { name: string; color: "blue" }; assigned: boolean }): Promise<unknown>;
-  sendMessage(agentId: string, text: string, options?: ReturnType<typeof deferralOptions>): Promise<unknown>;
+  sendMessage(agentId: string, text: string, options?: SendOptions): Promise<unknown>;
 }
 
 interface DaemonClientModule {
@@ -111,6 +113,7 @@ function fromPaseo(paseo: AuthenticatedPaseo): DaemonClient {
     fetchAgents: () => paseo.agents.list(),
     listProviderUsage: () => paseo.providers.listUsage(),
     fetchAgent: (agentId) => paseo.agents.ref(agentId).refresh(),
+    // `queue` is newer than the oldest SDK types this builds against; an older host refuses it (`sendQueued`).
     sendMessage: (agentId, text, options) => paseo.agents.ref(agentId).send(text, options),
   };
 }

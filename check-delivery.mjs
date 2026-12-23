@@ -16,7 +16,7 @@ const stubs = {
     updatePending: async (id, patch) => { const w = globalThis.__deferDelivery; await w.beforeClaim?.(); const item = w.items.find(i => i.id === id); if (!item || item.state !== 'pending') return {item:null,reason:'settled'}; Object.assign(item,patch);return {item:structuredClone(item),reason:null}; }
   };`,
   "./daemon": `export const readAgentStates = async (client, wanted) => { globalThis.__deferDelivery.wanted = wanted; return globalThis.__deferDelivery.states; };
-    export const withAuthenticatedDaemon = async work => work({sendMessage:async (agentId,text,options) => {const w=globalThis.__deferDelivery;w.sent.push({agentId,text,options});if(w.fail)throw new Error(w.fail===true?'send failed':w.fail);}});
+    export const withAuthenticatedDaemon = async work => work({sendMessage:async (agentId,text,options) => {const w=globalThis.__deferDelivery;if(w.paseo)return w.paseo(text,options);w.sent.push({agentId,text,options});if(w.fail)throw new Error(w.fail===true?'send failed':w.fail);}});
     export const clearCaches = () => {}; export const fetchSessionResetsAt = async () => null; export const getProviderByAgentId = async () => 'codex';`,
   "../shared/lifecycle": `export const lifecycle=globalThis.__deferDelivery.lifecycle;`,
 };
@@ -53,7 +53,25 @@ try {
     const vanished=fixture();world.fail=wording;await engine.deliver([structuredClone(vanished)]);
     assert.equal(vanished.state,"failed");assert.equal(vanished.error,"The target session is gone.",`"${wording}" settles with the one plain reason`);
   }
-  console.log("  ✓ delivery: original text plus deferral metadata for every trigger, cancellation and reschedule races, fresh text, busy-session wait, per-agent lookups for due items, an unanswered lookup that waits, a gone session and failed-send settlement");
+  // Two messages due together, and a turn a person starts first: Paseo's own rules (0.22.4), or a host from before 0.18.2.
+  for (const queues of [true,false]) for (const person of [false,true]) {
+    const first=fixture();const second={...structuredClone(first),id:"second-id",text:"The second one"};world.items.push(second);
+    let turn=null;const waiting=[],arrived=[],lost=[];
+    const next=()=>{if(turn===null&&waiting.length)turn=waiting.shift();};const end=()=>{arrived.push(turn);turn=null;next();};
+    world.paseo=async(text,options)=>{
+      if(options.activeTurnBehavior==="queue"){if(!queues)throw new Error("Update the Paseo host to queue a message behind a running turn without an agent sender.");waiting.push(text);next();return;}
+      if(turn!==null)lost.push(turn);turn=text;};
+    if(person&&queues)world.beforeClaim=()=>{turn??="Please check the invoices";};
+    for(let pass=0;pass<4;pass++){world.states.set("agent",turn===null?"idle":"running");await engine.deliver(world.items.filter(i=>i.state==="pending").map(i=>structuredClone(i)));if(turn!==null)end();}
+    while(turn!==null)end();
+    assert.deepEqual(lost,[],"no turn is replaced");
+    assert.deepEqual(arrived,[...(person&&queues?["Please check the invoices"]:[]),first.text,second.text],"every message arrives once, in order");
+    world.paseo=null;
+  }
+  const uncertain=fixture();const other={...structuredClone(uncertain),id:"second-id"};world.items.push(other);const tried=[];
+  world.paseo=async(_text,options)=>{tried.push(options.activeTurnBehavior);throw new Error("Timed out waiting for the daemon");};
+  await engine.deliver([structuredClone(uncertain)]);assert.deepEqual(tried,["queue"],"a send that may have arrived is never sent again");assert.equal(uncertain.state,"failed");world.paseo=null;
+  console.log("  ✓ delivery: original text plus deferral metadata for every trigger, cancellation and reschedule races, fresh text, busy-session wait, per-agent lookups for due items, an unanswered lookup that waits, a gone session, messages due together or behind a starting turn all arriving, and failed-send settlement");
 } finally { await world.lifecycle.teardown?.(); delete globalThis.__deferDelivery; }
 
 // settleGoneTarget: only a session the daemon confirms gone settles, and only that session's waiting messages.
