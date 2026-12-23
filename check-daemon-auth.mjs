@@ -85,6 +85,7 @@ try {
   process.env.PASEO_PASSWORD_FILE = "/run/paseo/password";
   let runtime = load(new Map([["/run/paseo/password", "file-secret\n"]]));
   check((await connect(runtime))?.password === "standard-secret", "PASEO_PASSWORD wins");
+  check(runtime.options[0]?.capabilities?.projectless_workspaces === true, "every-agent-is-seen: agents in a workspace without a project are not hidden from Defer");
   check(runtime.reads.length === 0, "the password file is not read when the env password exists");
 
   delete process.env.PASEO_PASSWORD;
