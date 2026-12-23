@@ -61,6 +61,7 @@ interface DaemonClientModule {
     reconnect: { enabled: boolean };
     connectTimeoutMs: number;
     suppressSendErrors: boolean;
+    capabilities?: Record<string, boolean>;
     password?: string;
   }) => DaemonClient;
 }
@@ -236,6 +237,9 @@ export async function withDaemon<T>(work: (client: DaemonClient) => Promise<T>):
     reconnect: { enabled: false },
     connectTimeoutMs: CONNECT_TIMEOUT_MS,
     suppressSendErrors: true,
+    // Paseo 0.22.0+ hides agents in a workspace without a project from a client that doesn't declare this
+    // (`every-agent-is-seen`). The authenticated plugin API declares it itself; older hosts ignore it.
+    capabilities: { projectless_workspaces: true },
     ...(password === undefined ? {} : { password }),
   });
   try {
