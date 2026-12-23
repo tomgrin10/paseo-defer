@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { deferralOptions } from "./metadata";
+import { sendQueued } from "./send-queued";
 import { store } from "./store";
 import {
   clearCaches,
@@ -153,6 +154,9 @@ export async function selectDue(pending: Deferred[], now: number): Promise<Defer
 export async function deliver(due: Deferred[]): Promise<void> {
   await withAuthenticatedDaemon(async (client) => {
     const states = await readAgentStates(client, due.map((item) => item.agentId));
+    // Sessions an older host sent a plain message to in this pass: a second one would replace the turn the first is
+    // starting, and that text would be lost. It waits for a later pass.
+    const starting = new Set<string>();
     for (const item of due) {
       const state = states.get(item.agentId);
       // "closed" only means the runtime is unloaded (e.g. after a daemon
@@ -172,6 +176,7 @@ export async function deliver(due: Deferred[]): Promise<void> {
       // A turn that ended in an error (such as hitting the usage limit) has
       // settled too, and is exactly what a reset-triggered message resumes.
       if (state !== "idle" && state !== "error" && state !== "closed") continue;
+      if (starting.has(item.agentId)) continue;
 
       // Mark before sending so a crash cannot silently re-send the same text.
       // The claim also returns the freshest row, so an edit that landed after
@@ -186,7 +191,12 @@ export async function deliver(due: Deferred[]): Promise<void> {
       }
       try {
         const sentAt = new Date().toISOString();
-        await client.sendMessage(claimed.agentId, claimed.text, deferralOptions(claimed, sentAt));
+        const options = deferralOptions(claimed, sentAt);
+        await sendQueued((activeTurnBehavior) => {
+          // Before the send: one that throws may still have arrived.
+          if (activeTurnBehavior === undefined) starting.add(claimed.agentId);
+          return client.sendMessage(claimed.agentId, claimed.text, activeTurnBehavior === undefined ? options : { ...options, activeTurnBehavior });
+        });
         await store.update(item.id, {
           state: "sent",
           settledAt: new Date().toISOString(),
