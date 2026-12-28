@@ -1,16 +1,17 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile } from "node:fs/promises";
 import type { deferralOptions } from "./metadata";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { refusesQueue } from "./send-queued";
 import { isTargetGoneError } from "./target-gone";
 
 /**
  * Short-lived daemon connections for the server runtime.
  *
- * A timer does not receive a `paseo` handle directly, so handlers and lifecycle
- * hooks lend their authenticated API to the engine. Before the first one has
- * run (notably just after a restart with an existing queue), the engine falls
- * back to a short-lived daemon connection. A long-lived reconnecting fallback
+ * A timer does not receive a `paseo` handle directly, so it uses the plugin's
+ * lasting one (`rememberPaseo`). Before there is one, or when it fails, the
+ * engine falls back to a short-lived daemon connection. A long-lived reconnecting fallback
  * socket kept the event loop alive and hung Paseo's "Stopping plugin" step, so
  * every such call still opens and closes its own connection.
  */
@@ -75,6 +76,7 @@ interface AuthenticatedPaseo {
     ref(agentId: string): {
       refresh(): Promise<{ agent: AgentLookup } | null>;
       send(text: string, options?: ReturnType<typeof deferralOptions>): Promise<unknown>;
+      timeline?: unknown;
     };
   };
   providers: {
@@ -90,11 +92,17 @@ type LabelWorkspaces = {
 
 /**
  * The plugin host owns this API and has already authenticated its connection.
- * Remember the latest instance supplied to a handler or lifecycle hook so
- * timer-driven work can use it without asking the user for a plaintext daemon
- * password a second time. It is borrowed, never disposed here.
+ * Remember the one that lasts as long as the plugin so timer-driven work can use
+ * it without asking the user for a plaintext daemon password a second time. It
+ * is borrowed, never disposed here.
+ *
+ * Only `server.paseo` (Paseo 0.23+), a lifecycle hook or an agent tool may be
+ * remembered (`never-keep-a-calls-client`): since 0.23 an RPC's `context.paseo`
+ * is closed when its handler returns. An RPC lends its own for the length of
+ * the call instead (`withCallPaseo`).
  */
 let authenticatedPaseo: AuthenticatedPaseo | null = null;
+const calls = new AsyncLocalStorage<{ paseo: AuthenticatedPaseo | null }>();
 
 export function rememberPaseo(paseo: AuthenticatedPaseo): void {
   authenticatedPaseo = paseo;
@@ -104,6 +112,54 @@ export function releasePaseo(paseo?: AuthenticatedPaseo): void {
   if (paseo !== undefined && authenticatedPaseo !== paseo) return;
   authenticatedPaseo = null;
 }
+
+export function hasRememberedPaseo(): boolean {
+  return authenticatedPaseo !== null;
+}
+
+/** Runs one RPC's work with that call's client, which nothing can reach once the call has returned. */
+export async function withCallPaseo<T>(paseo: AuthenticatedPaseo, work: () => Promise<T>): Promise<T> {
+  const call: { paseo: AuthenticatedPaseo | null } = { paseo };
+  try {
+    return await calls.run(call, work);
+  } finally {
+    call.paseo = null;
+  }
+}
+
+function currentPaseo(): AuthenticatedPaseo | null {
+  return authenticatedPaseo ?? calls.getStore()?.paseo ?? null;
+}
+
+/** Whether a chat row can be written now: only a plugin's own client may, never a direct connection. */
+export function canWriteRows(): boolean {
+  return currentPaseo() !== null;
+}
+
+type RowTimeline = { append(row: unknown): Promise<unknown> };
+
+/** The chat-row API on whichever client works at the moment of each append. */
+export const rowApi = {
+  agents: {
+    ref: (agentId: string) => ({
+      timeline: {
+        async append(row: unknown): Promise<unknown> {
+          let failure: unknown = new Error("No Paseo client is available yet.");
+          for (const paseo of new Set([authenticatedPaseo, calls.getStore()?.paseo ?? null])) {
+            if (paseo === null) continue;
+            try {
+              return await (paseo.agents.ref(agentId).timeline as RowTimeline).append(row);
+            } catch (error) {
+              if (isAnswer(error)) throw error;
+              failure = error;
+            }
+          }
+          throw failure;
+        },
+      },
+    }),
+  },
+};
 
 /** Present the SDK's authenticated API through the small surface the engine uses. */
 function fromPaseo(paseo: AuthenticatedPaseo): DaemonClient {
@@ -115,6 +171,58 @@ function fromPaseo(paseo: AuthenticatedPaseo): DaemonClient {
     fetchAgent: (agentId) => paseo.agents.ref(agentId).refresh(),
     // `queue` is newer than the oldest SDK types this builds against; an older host refuses it (`sendQueued`).
     sendMessage: (agentId, text, options) => paseo.agents.ref(agentId).send(text, options),
+    // The host assigns by name and keeps an existing label's colour, so the label Defer created keeps its blue.
+    async setWorkspaceLabel(input) {
+      const handle = (paseo.workspaces as LabelWorkspaces | undefined)?.ref?.(input.workspaceId);
+      if (typeof handle?.setLabel !== "function") throw new Error("Workspace labels are unavailable.");
+      return handle.setLabel(input.label.name, { assigned: input.assigned });
+    },
+  };
+}
+
+/** The daemon answered: another connection would hear the same. */
+function isAnswer(error: unknown): boolean {
+  return isTargetGoneError(error) || refusesQueue(error);
+}
+
+/**
+ * The host's client, and the plugin's own connection for any call that fails on
+ * it, not only when there is no host client. Every call here may be made twice:
+ * reads and labels by nature, a send because its message id is the same
+ * (`server/no-answer.ts`). When the own connection can't open either, the first
+ * error is the one reported.
+ */
+function withFallback(host: DaemonClient, direct: () => Promise<DaemonClient>, close: () => Promise<void>): DaemonClient {
+  let failed = false;
+  const call = async <T>(run: (client: DaemonClient) => Promise<T> | undefined): Promise<T> => {
+    let failure: unknown = new Error("The daemon connection failed.");
+    if (!failed) {
+      try {
+        return await (run(host) as Promise<T>);
+      } catch (error) {
+        if (isAnswer(error)) throw error;
+        failure = error;
+      }
+    }
+    let client: DaemonClient;
+    try {
+      client = await direct();
+    } catch {
+      throw failure;
+    }
+    const again = run(client);
+    if (again === undefined) throw failure;
+    failed = true;
+    return again;
+  };
+  return {
+    connect: async () => undefined,
+    close,
+    fetchAgents: () => call((client) => client.fetchAgents()),
+    listProviderUsage: () => call((client) => client.listProviderUsage()),
+    fetchAgent: (agentId) => call((client) => client.fetchAgent?.(agentId)),
+    setWorkspaceLabel: (input) => call((client) => client.setWorkspaceLabel?.(input)),
+    sendMessage: (agentId, text, options) => call((client) => client.sendMessage(agentId, text, options)),
   };
 }
 
@@ -203,34 +311,7 @@ async function resolveUrl(): Promise<string> {
   return cachedUrl;
 }
 
-/**
- * Workspace labels over the authenticated host API when it can assign them
- * (`workspaces.ref(id).setLabel`), so a label pass opens no connection of its
- * own; otherwise, and before any handler or hook has run, the short-lived
- * direct connection. The host assigns by name and keeps an existing label's
- * colour, so the label Defer created keeps its blue.
- */
-export async function withLabelDaemon<T>(work: (client: DaemonClient) => Promise<T>): Promise<T> {
-  const paseo = authenticatedPaseo;
-  const workspaces = paseo?.workspaces as LabelWorkspaces | undefined;
-  const ref = workspaces?.ref;
-  if (paseo === null || typeof ref !== "function") return withDaemon(work);
-  return work({
-    ...fromPaseo(paseo),
-    async setWorkspaceLabel(input) {
-      const handle = ref.call(workspaces, input.workspaceId);
-      if (typeof handle?.setLabel === "function") return handle.setLabel(input.label.name, { assigned: input.assigned });
-      // A host whose handle cannot assign labels: this one call goes direct.
-      return withDaemon(async client => {
-        if (!client.setWorkspaceLabel) throw new Error("Workspace labels are unavailable.");
-        return client.setWorkspaceLabel(input);
-      });
-    },
-  });
-}
-
-/** Runs `work` against a connection that is always closed before returning. */
-export async function withDaemon<T>(work: (client: DaemonClient) => Promise<T>): Promise<T> {
+async function connectDirect(): Promise<DaemonClient> {
   const { DaemonClient } = loadDaemonClientModule();
   const password = await resolvePassword();
   const client = new DaemonClient({
@@ -247,25 +328,54 @@ export async function withDaemon<T>(work: (client: DaemonClient) => Promise<T>):
   });
   try {
     await client.connect();
+    return client;
+  } catch (error) {
+    await closeQuietly(client);
+    throw error;
+  }
+}
+
+/** Teardown must not mask the original result or error. */
+async function closeQuietly(client: DaemonClient): Promise<void> {
+  try {
+    await client.close();
+  } catch {
+    // Nothing left to release.
+  }
+}
+
+/** Runs `work` against a connection that is always closed before returning. */
+export async function withDaemon<T>(work: (client: DaemonClient) => Promise<T>): Promise<T> {
+  const client = await connectDirect();
+  try {
     return await work(client);
   } finally {
-    try {
-      await client.close();
-    } catch {
-      // Teardown must not mask the original result or error.
-    }
+    await closeQuietly(client);
   }
 }
 
 /**
- * Prefer Paseo's authenticated host connection for background reads and
- * delivery. Immediately after a daemon restart there may not have been a hook
- * or handler yet, so retain the short-lived direct connection as a fallback.
+ * Prefer Paseo's authenticated host connection for background reads, labels and
+ * delivery. The short-lived direct connection takes over when there is none yet
+ * (immediately after a daemon restart) and for whatever fails on it.
  */
 export async function withAuthenticatedDaemon<T>(work: (client: DaemonClient) => Promise<T>): Promise<T> {
-  const paseo = authenticatedPaseo;
-  return paseo === null ? withDaemon(work) : work(fromPaseo(paseo));
+  const paseo = currentPaseo();
+  if (paseo === null) return withDaemon(work);
+  let opened: Promise<DaemonClient> | null = null;
+  const close = async () => {
+    const client = await opened?.catch(() => null);
+    if (client) await closeQuietly(client);
+  };
+  try {
+    return await work(withFallback(fromPaseo(paseo), () => (opened ??= connectDirect()), close));
+  } finally {
+    await close();
+  }
 }
+
+/** Workspace labels go the same way, so a label pass on a working host opens no connection of its own. */
+export const withLabelDaemon = withAuthenticatedDaemon;
 
 /** `unknown`: the daemon could not answer for this agent right now; try again later. */
 export type AgentState = "initializing" | "idle" | "running" | "error" | "closed" | "unknown";

@@ -11,9 +11,20 @@ import {
 } from "./daemon";
 import { lifecycle } from "../shared/lifecycle";
 import { TARGET_GONE, isTargetGoneError } from "./target-gone";
+import { UNCONFIRMED, isNoAnswer, isOutcomeUnknown } from "./no-answer";
 import type { Deferred, Trigger } from "../shared/defer";
 
 const TICK_MS = 15_000;
+
+/** How long an unconfirmed send is asked about before it is reported as unconfirmed. */
+const CONFIRM_FOR_MS = 60 * 60_000;
+
+/**
+ * Sends whose answer never came (`unconfirmed-is-not-failed`). They stay `sending`, and each tick asks again with the
+ * identical request, which Paseo answers as done when the first one arrived. A restart forgets them;
+ * `recoverInterrupted` settles those.
+ */
+const unconfirmed = new Map<string, { claimed: Deferred; options: ReturnType<typeof deferralOptions>; since: number }>();
 
 /**
  * How far two reported window ends may differ and still be the same window.
@@ -159,10 +170,12 @@ export async function deliver(due: Deferred[]): Promise<void> {
     const starting = new Set<string>();
     for (const item of due) {
       const state = states.get(item.agentId);
+      const earlier = unconfirmed.get(item.id);
       // "closed" only means the runtime is unloaded (e.g. after a daemon
       // restart); sending a message resumes it. readAgentStates leaves out
       // archived sessions, so only a missing or archived agent is gone.
       if (state === undefined) {
+        unconfirmed.delete(item.id);
         await store.update(item.id, {
           state: "failed",
           error: TARGET_GONE,
@@ -175,28 +188,39 @@ export async function deliver(due: Deferred[]): Promise<void> {
       // message, so wait for the session to settle.
       // A turn that ended in an error (such as hitting the usage limit) has
       // settled too, and is exactly what a reset-triggered message resumes.
-      if (state !== "idle" && state !== "error" && state !== "closed") continue;
+      const settled = state === "idle" || state === "error" || state === "closed";
+      // An unconfirmed send is asked about during a turn too: that turn may be its own.
+      if (!settled && !(earlier && state === "running")) continue;
       if (starting.has(item.agentId)) continue;
 
-      // Mark before sending so a crash cannot silently re-send the same text.
-      // The claim also returns the freshest row, so an edit that landed after
-      // this tick read the queue still wins.
-      const { item: claimed, reason } = await store.updatePending(item.id, { state: "sending" });
-      if (reason !== null || claimed === null) continue;
-      // An edit may have postponed this item after due-selection. Return it to
-      // the queue instead of delivering against an obsolete due instant.
-      if (claimed.dueAt !== item.dueAt || JSON.stringify(claimed.trigger) !== JSON.stringify(item.trigger)) {
-        await store.update(item.id, { state: "pending" });
-        continue;
+      let claimed = earlier?.claimed;
+      if (claimed === undefined) {
+        // Mark before sending so a crash cannot silently re-send the same text.
+        // The claim also returns the freshest row, so an edit that landed after
+        // this tick read the queue still wins.
+        const claim = await store.updatePending(item.id, { state: "sending" });
+        if (claim.reason !== null || claim.item === null) continue;
+        claimed = claim.item;
+        // An edit may have postponed this item after due-selection. Return it to
+        // the queue instead of delivering against an obsolete due instant.
+        if (claimed.dueAt !== item.dueAt || JSON.stringify(claimed.trigger) !== JSON.stringify(item.trigger)) {
+          await store.update(item.id, { state: "pending" });
+          continue;
+        }
       }
+      const { agentId, text } = claimed;
+      const options = earlier?.options ?? deferralOptions(claimed, new Date().toISOString());
       try {
-        const sentAt = new Date().toISOString();
-        const options = deferralOptions(claimed, sentAt);
         await sendQueued((activeTurnBehavior) => {
-          // Before the send: one that throws may still have arrived.
-          if (activeTurnBehavior === undefined) starting.add(claimed.agentId);
-          return client.sendMessage(claimed.agentId, claimed.text, activeTurnBehavior === undefined ? options : { ...options, activeTurnBehavior });
+          if (activeTurnBehavior === undefined) {
+            // An older host takes it plain, which would replace the turn that is running: ask once that ends.
+            if (!settled) throw new Error("Timed out waiting for the running turn.");
+            // Before the send: one that throws may still have arrived.
+            starting.add(agentId);
+          }
+          return client.sendMessage(agentId, text, activeTurnBehavior === undefined ? options : { ...options, activeTurnBehavior });
         });
+        unconfirmed.delete(item.id);
         await store.update(item.id, {
           state: "sent",
           settledAt: new Date().toISOString(),
@@ -204,10 +228,19 @@ export async function deliver(due: Deferred[]): Promise<void> {
         });
         console.log(`[defer] delivered ${item.id} to ${item.agentId}`);
       } catch (error) {
+        const since = earlier?.since ?? Date.now();
+        if (isNoAnswer(error) && Date.now() - since < CONFIRM_FOR_MS) {
+          unconfirmed.set(item.id, { claimed, options, since });
+          // Later messages to this session wait, so they arrive in order.
+          starting.add(agentId);
+          if (!earlier) console.error(`[defer] no answer for ${item.id}; it may have arrived, asking again`);
+          continue;
+        }
+        unconfirmed.delete(item.id);
         // However the daemon words "no such agent", the message fails with one plain reason.
         await store.update(item.id, {
           state: "failed",
-          error: isTargetGoneError(error) ? TARGET_GONE : error instanceof Error ? error.message : String(error),
+          error: isNoAnswer(error) || isOutcomeUnknown(error) ? UNCONFIRMED : isTargetGoneError(error) ? TARGET_GONE : error instanceof Error ? error.message : String(error),
           settledAt: new Date().toISOString(),
         });
         console.error(`[defer] failed to deliver ${item.id}`, String(error));
@@ -220,8 +253,9 @@ async function flush(): Promise<void> {
   const items = await store.list();
   const pending = items.filter((item) => item.state === "pending");
   // No pending work means no daemon connection at all.
-  if (pending.length === 0) return;
-  const due = await selectDue(pending, Date.now());
+  const asking = items.filter((item) => item.state === "sending" && unconfirmed.has(item.id));
+  if (pending.length === 0 && asking.length === 0) return;
+  const due = [...asking, ...(await selectDue(pending, Date.now()))];
   if (due.length === 0) return;
   await deliver(due);
 }
