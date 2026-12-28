@@ -68,9 +68,22 @@ try {
     assert.deepEqual(arrived,[...(person&&queues?["Please check the invoices"]:[]),first.text,second.text],"every message arrives once, in order");
     world.paseo=null;
   }
-  const uncertain=fixture();const other={...structuredClone(uncertain),id:"second-id"};world.items.push(other);const tried=[];
-  world.paseo=async(_text,options)=>{tried.push(options.activeTurnBehavior);throw new Error("Timed out waiting for the daemon");};
-  await engine.deliver([structuredClone(uncertain)]);assert.deepEqual(tried,["queue"],"a send that may have arrived is never sent again");assert.equal(uncertain.state,"failed");world.paseo=null;
+  // `unconfirmed-is-not-failed`: a lost answer keeps the message `sending`; asking again uses the identical request, during a turn too.
+  const quiet=console.error;console.error=()=>{};
+  try {
+    const uncertain=fixture();const other={...structuredClone(uncertain),id:"second-id",text:"The second one"};world.items.push(other);const asked=[];let lost=true;
+    world.paseo=async(text,options)=>{asked.push(JSON.stringify([text,options]));if(lost)throw new Error("Timed out waiting for the daemon");};
+    await engine.deliver([structuredClone(uncertain),structuredClone(other)]);
+    assert.equal(uncertain.state,"sending","it may have arrived, so it has not failed");assert.equal(other.state,"pending","a later message keeps its place");assert.equal(asked.length,1);
+    lost=false;world.states.set("agent","running");await new Promise(r=>setTimeout(r,5));await engine.deliver([structuredClone(uncertain),structuredClone(other)]);
+    assert.equal(uncertain.state,"sent");assert.equal(other.state,"pending");assert.equal(asked.length,2);assert.equal(asked[0],asked[1],"the identical request, its send time included");
+    // A host without the queue would replace the running turn with a plain message, so it is asked only when the turn ends.
+    const old=fixture();const plain=[];lost=true;
+    world.paseo=async(_text,options)=>{if(options.activeTurnBehavior)throw new Error("Update the Paseo host to queue a message behind a running turn without an agent sender.");plain.push(1);if(lost)throw new Error("Daemon client closed");};
+    await engine.deliver([structuredClone(old)]);assert.equal(plain.length,1);world.states.set("agent","running");await engine.deliver([structuredClone(old)]);assert.equal(plain.length,1);assert.equal(old.state,"sending");
+    lost=false;world.states.set("agent","idle");await engine.deliver([structuredClone(old)]);assert.equal(plain.length,2);assert.equal(old.state,"sent");
+    const unknowable=fixture();world.paseo=async()=>{throw new Error("agent_request_outcome_unknown");};await engine.deliver([structuredClone(unknowable)]);assert.equal(unknowable.state,"failed");assert.match(unknowable.error,/may have arrived/);
+  } finally { console.error=quiet;world.paseo=null; }
   console.log("  ✓ delivery: original text plus deferral metadata for every trigger, cancellation and reschedule races, fresh text, busy-session wait, per-agent lookups for due items, an unanswered lookup that waits, a gone session, messages due together or behind a starting turn all arriving, and failed-send settlement");
 } finally { await world.lifecycle.teardown?.(); delete globalThis.__deferDelivery; }
 

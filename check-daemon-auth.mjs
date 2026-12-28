@@ -1,5 +1,6 @@
 /** Proves every short-lived daemon connection receives the best available password. */
 import * as esbuild from "esbuild";
+import * as asyncHooks from "node:async_hooks";
 import path from "node:path";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,6 +52,7 @@ function load(files = new Map()) {
   }
   const graph = instantiateBundle(CODE, (id) => {
     if (id === "node:path") return path;
+    if (id === "node:async_hooks") return asyncHooks;
     if (id === "node:os") return { homedir: () => "/home/paseo" };
     if (id === "node:fs/promises") {
       return {
