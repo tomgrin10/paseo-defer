@@ -11,6 +11,7 @@ import {
   listDeferred,
   mergeListed,
   listSessions,
+  sendAgain,
   updateDeferred,
   type Deferred,
   type Session,
@@ -164,7 +165,7 @@ export function DeferOverview({ live, theme, layout, navigation, openSettings }:
   function onResend(item: Deferred) {
     if (resending !== null) return;
     setResending(item.id);
-    void create({ agentId: item.agentId, text: item.text, trigger: { kind: "at", iso: new Date().toISOString() } })
+    void create(sendAgain(item))
       .then(() => remove({ id: item.id }))
       .then(() => {
         toast.show("Sending again when the session is idle");

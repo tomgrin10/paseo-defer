@@ -191,7 +191,7 @@ try {
   assert.deepEqual(resent.map(call => call.name), ["defer.list", "defer.create", "defer.delete"]);
   assert.equal(resent[1].input.text, queue.items[0].text, "a resend uses the full queued text");
   assert.equal(resent[1].input.agentId, "agent"); assert.equal(resent[1].input.trigger.kind, "at");
-  assert.ok(Date.parse(resent[1].input.trigger.iso) >= resendAt);
+  assert.ok(Date.parse(resent[1].input.trigger.iso) >= resendAt); assert.equal(resent[1].input.again, props.item.data.id, "the server is told which message this copies");
   assert.deepEqual(resent[2].input, { id: props.item.data.id });
   assert.equal(toasts.at(-1), "Sending again when the session is idle");
   // +10m pushes a due message ten minutes past now, through the ordinary update.

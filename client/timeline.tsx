@@ -3,7 +3,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Text, View } from "react-native";
-import { cancelDeferred, createDeferred, deleteDeferred, listDeferred, updateDeferred, type Deferred } from "../shared/defer";
+import { cancelDeferred, createDeferred, deleteDeferred, listDeferred, sendAgain, updateDeferred, type Deferred } from "../shared/defer";
 import { DeferComposer, deferStyles } from "./composer";
 import { errorText, rowActions, tickFor, TimerGlyph, useNow } from "./kit";
 import { raised, withAlpha } from "./theme";
@@ -81,7 +81,7 @@ export function DeferredMessage({ item, theme, layout, agentId }: PluginTimeline
     const queue = await list({ agentId });
     const current = queue.items.find(entry => entry.id === messageId);
     if (current === undefined) throw new Error("This message is no longer in the queue.");
-    await create({ agentId, text: current.text, trigger: { kind: "at", iso: new Date().toISOString() } });
+    await create(sendAgain(current));
     await remove({ id: messageId });
     toast.show("Sending again when the session is idle");
     notifyDeferChanged();

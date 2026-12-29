@@ -113,6 +113,7 @@ async function loadQueueOperations() {
       };
     `,
     "./engine": `
+      export const authorOf = (id) => id?.startsWith("by-person:") ? "person" : id?.startsWith("by-agent:") ? "agent" : null;
       export const createDeferredRecord = (input) => ({ id: "created", ...input });
       export const resolveDueAt = async (_trigger, _createdAt, provider) => {
         globalThis.__deferCheck.resolvedProviders.push(provider);
@@ -447,6 +448,12 @@ try {
   world.providers.set("live-agent", "claude");
   const { item: written } = await queue.createDeferredItem({ by: "person", agentId: "live-agent", text: "later", trigger: { kind: "after", ms: 60000 } });
   check(written.by === "person", "the queue passes on whose words a message is (`says-who-wrote-it`)");
+  for (const [again, by] of [["by-agent:1", "agent"], ["by-person:1", "person"], ["old", null], ["not-there", null]]) {
+    if (again !== "not-there") world.serverItems.push({ id: again, agentId: "live-agent", state: "failed" });
+    const { item: copy } = await queue.createDeferredItem({ by: "person", again, agentId: "live-agent", text: "later", trigger: { kind: "after", ms: 60000 } });
+    check(copy.by === by, `sending ${again} again keeps its author (\`says-who-wrote-it\`), got ${copy.by}`);
+  }
+  check(/^[0-9a-f-]{36}$/.test(engine.createDeferredRecord({ by: null, agentId: "a", text: "t", trigger: { kind: "after", ms: 1 }, dueAt: null, anchorResetsAt: null }).id), "a message nobody can place gets a plain id");
   for (const by of ["person", "agent"]) {
     const { id } = engine.createDeferredRecord({ by, agentId: "a", text: "t", trigger: { kind: "after", ms: 1 }, dueAt: null, anchorResetsAt: null });
     check(new RegExp(`^by-${by}:[0-9a-f-]{36}$`).test(id), `a message id says it holds a ${by}'s words (\`says-who-wrote-it\`)`);
