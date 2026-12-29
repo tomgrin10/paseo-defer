@@ -220,7 +220,19 @@ function withFallback(host: DaemonClient, direct: () => Promise<DaemonClient>, c
     close,
     fetchAgents: () => call((client) => client.fetchAgents()),
     listProviderUsage: () => call((client) => client.listProviderUsage()),
-    fetchAgent: (agentId) => call((client) => client.fetchAgent?.(agentId)),
+    async fetchAgent(agentId) {
+      const found = await call((client) => client.fetchAgent?.(agentId));
+      if (found !== null || failed) return found;
+      // "No such agent" from the host's client can also mean "in a workspace without a project": Paseo 0.22+ keeps those
+      // from a plugin's own client (`every-agent-is-seen`). Only the own connection, which declares it, can tell.
+      let client: DaemonClient;
+      try {
+        client = await direct();
+      } catch {
+        throw new Error("Paseo's plugin client can't see this session, and Defer's own connection couldn't check it.");
+      }
+      return client.fetchAgent === undefined ? null : client.fetchAgent(agentId);
+    },
     setWorkspaceLabel: (input) => call((client) => client.setWorkspaceLabel?.(input)),
     sendMessage: (agentId, text, options) => call((client) => client.sendMessage(agentId, text, options)),
   };
@@ -322,7 +334,8 @@ async function connectDirect(): Promise<DaemonClient> {
     connectTimeoutMs: CONNECT_TIMEOUT_MS,
     suppressSendErrors: true,
     // Paseo 0.22.0+ hides agents in a workspace without a project from a client that doesn't declare this
-    // (`every-agent-is-seen`). The authenticated plugin API declares it itself; older hosts ignore it.
+    // (`every-agent-is-seen`). The host's own plugin client doesn't declare it either, so an agent it calls unknown is
+    // looked up here (`withFallback`). Older hosts ignore it.
     capabilities: { projectless_workspaces: true },
     ...(password === undefined ? {} : { password }),
   });
@@ -525,11 +538,18 @@ function normalizeInstant(value: string | null | undefined): string | null {
   return new Date(ms).toISOString();
 }
 
+const PROVIDER_TTL_MS = 60_000;
+/** Providers found by a lookup of their own, so a poll or a tick doesn't repeat it (and may not open a connection). */
+const lookedUp = new Map<string, { at: number; provider: string }>();
+
 /** Get the provider name and return it based on provided agent id */
 export async function getProviderByAgentId(agentId: string | undefined): Promise<string | null> {
   if (agentId === undefined || agentId === "") return null;
   const listed = (await fetchSessions()).find((s) => s.id === agentId);
   if (listed !== undefined) return listed.provider;
+  const known = lookedUp.get(agentId);
+  if (known !== undefined && Date.now() - known.at < PROVIDER_TTL_MS) return known.provider;
+  lookedUp.delete(agentId);
   // The session list is one page of recent, foreground agents; look the rest up
   // on their own before calling them gone. A failed lookup throws, so callers
   // keep waiting instead of settling a live session's message as gone.
@@ -538,6 +558,7 @@ export async function getProviderByAgentId(agentId: string | undefined): Promise
   // A closed (unloaded) agent still exists and resumes on the next message;
   // an archived one is gone, although it reports closed as well.
   if (found === null || found.archivedAt) return null;
+  if (found.provider) lookedUp.set(agentId, { at: Date.now(), provider: found.provider });
   return found.provider ?? null;
 }
 
@@ -582,5 +603,6 @@ export async function readSessionResetsAt(
 
 export function clearCaches(): void {
   usageCache.clear();
+  lookedUp.clear();
   sessionsCache = null;
 }
