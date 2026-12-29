@@ -47,7 +47,7 @@ export class WorkspaceLabels {
     if (this.pending) return this.pending;
     const settled = this.settled;
     if (settled !== null && this.error === null && now - settled.at < REPLACE_MS &&
-      signatureOf(await this.list()) === settled.signature) return;
+      (await this.list().then(signatureOf, () => null)) === settled.signature) return; // A refused read is `refresh`'s to report.
     return this.refresh();
   }
 

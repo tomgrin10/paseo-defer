@@ -229,7 +229,8 @@ export async function deliver(due: Deferred[]): Promise<void> {
         console.log(`[defer] delivered ${item.id} to ${item.agentId}`);
       } catch (error) {
         const since = earlier?.since ?? Date.now();
-        if (isNoAnswer(error) && Date.now() - since < CONFIRM_FOR_MS) {
+        // Sent, but the queue file couldn't be read to record it: settled the same way, by asking again.
+        if ((isNoAnswer(error) || isUnreadable(error)) && Date.now() - since < CONFIRM_FOR_MS) {
           unconfirmed.set(item.id, { claimed, options, since });
           // Later messages to this session wait, so they arrive in order.
           starting.add(agentId);
@@ -248,6 +249,9 @@ export async function deliver(due: Deferred[]): Promise<void> {
     }
   });
 }
+
+/** The store refused because `queue.json` can't be read; it has logged that itself. */
+const isUnreadable = (error: unknown) => error instanceof Error && error.name === "QueueUnreadableError";
 
 async function flush(): Promise<void> {
   const items = await store.list();
@@ -273,14 +277,21 @@ async function flush(): Promise<void> {
 function startEngine(): void {
   let running = false;
   let stopped = false;
+  let recovered = false;
 
   const tick = async () => {
     if (running || stopped) return;
     running = true;
     try {
+      // Before the first send, and again until the queue file could be read: later, a `sending` message is this run's own.
+      if (!recovered) {
+        const count = await store.recoverInterrupted();
+        recovered = true;
+        if (count > 0) console.error(`[defer] failed ${count} message(s) interrupted by a restart`);
+      }
       await flush();
     } catch (error) {
-      console.error("[defer] tick failed", String(error));
+      if (!isUnreadable(error)) console.error("[defer] tick failed", String(error));
     } finally {
       running = false;
       if (!stopped) void lifecycle.refreshLabels?.();
@@ -288,13 +299,7 @@ function startEngine(): void {
     }
   };
 
-  void store
-    .recoverInterrupted()
-    .then((count) => {
-      if (count > 0) console.error(`[defer] failed ${count} message(s) interrupted by a restart`);
-    })
-    .catch((error: unknown) => console.error("[defer] recovery failed", String(error)))
-    .then(tick);
+  void tick();
 
   const timer = setInterval(() => void tick(), TICK_MS);
 
