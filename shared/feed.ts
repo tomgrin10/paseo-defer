@@ -12,6 +12,8 @@ export const QueueDocumentSchema = z.object({
   /** Waiting messages, and the failed ones that stay pinned in their chat. */
   items: z.array(DeferredSchema),
   settings: SettingsSchema,
+  /** Which queue this is, settled messages included: an open Defer view reads its list again when it moves. */
+  revision: z.string().optional(),
   /** "queue": the queue can't be read, so `items` says nothing. "failed": only the failed messages are missing. */
   problem: z.enum(["queue", "failed"]).optional(),
   display: DisplayDocumentSchema.optional(),

@@ -18,6 +18,8 @@ import {
 import { DeferComposer, DeferredRow, deferStyles } from "./composer";
 import { Button, Card, errorText, GroupLabel, IconButton, rowActions, text, tickFor, useNow } from "./kit";
 import { Skeleton } from "./motion";
+import { useFollowedList } from "./followed-list";
+import type { LiveQueue } from "./live";
 import { notifyDeferChanged } from "./refresh";
 import { useSendNow } from "./send-now";
 import { tabular, toneColor, withAlpha } from "./theme";
@@ -59,7 +61,7 @@ function workspaceOf(session: Session | undefined): string {
  * message to any session is one button away rather than the first thing on
  * the page; most messages start from a session's own pill.
  */
-export function DeferOverview({ theme, layout, navigation, openSettings }: PluginScreenProps & { openSettings?: () => void }) {
+export function DeferOverview({ live, theme, layout, navigation, openSettings }: PluginScreenProps & { live: LiveQueue; openSettings?: () => void }) {
   const list = useRpc(listDeferred);
   const sessions = useRpc(listSessions);
   const cancel = useRpc(cancelDeferred);
@@ -80,7 +82,8 @@ export function DeferOverview({ theme, layout, navigation, openSettings }: Plugi
   const sessionList = useQuery({
     queryKey: ["defer", "sessions"],
     queryFn: () => sessions({}),
-    refetchInterval: 15_000,
+    // The picker shows who is working; behind it the sessions only name the messages.
+    refetchInterval: composing ? 15_000 : false,
   });
   const rows = sessionList.data?.sessions ?? [];
   // The usage line needs a session to know whose provider to ask; the most
@@ -88,7 +91,7 @@ export function DeferOverview({ theme, layout, navigation, openSettings }: Plugi
   const usageId = targetId ?? rows[0]?.id ?? null;
   const queryKey = ["defer", "all", usageId];
   const lastRead = useRef<Awaited<ReturnType<typeof list>> | undefined>(undefined);
-  const queue = useQuery({
+  const queue = useFollowedList(live, {
     queryKey,
     // Every message ever sent is listed here, so the list is only sent again when it changed.
     queryFn: async () => {
@@ -96,10 +99,9 @@ export function DeferOverview({ theme, layout, navigation, openSettings }: Plugi
       const next = await list({ since: had?.version ?? "", ...(usageId === null ? {} : { usageAgentId: usageId }) });
       return (lastRead.current = mergeListed(had, next));
     },
-    refetchInterval: 10_000,
     // Picking a target only changes whose usage window is read; keep the list on screen meanwhile.
-    placeholderData: (previous) => previous,
-  });
+    keep: true,
+  }, () => void sessionList.refetch());
 
   const invalidate = () => {
     notifyDeferChanged();
@@ -269,7 +271,7 @@ export function DeferOverview({ theme, layout, navigation, openSettings }: Plugi
                 {loading ? "Deferred messages" : pending.length === 0 ? "Nothing waiting" : pending.length === 1 ? "1 message waiting" : `${pending.length} messages waiting`}
               </Text>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                <Button theme={theme} compact={compact} icon="Plus" title={compact ? "New" : "New message"} accessibilityLabel="Defer a new message" onPress={() => { setEditingId(null); setComposing(true); }} />
+                <Button theme={theme} compact={compact} icon="Plus" title={compact ? "New" : "New message"} accessibilityLabel="Defer a new message" onPress={() => { setEditingId(null); setComposing(true); void sessionList.refetch(); }} />
                 {openSettings === undefined ? null : <IconButton theme={theme} compact={compact} icon="Settings" label="Defer settings" onPress={openSettings} />}
               </View>
             </View>

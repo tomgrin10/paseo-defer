@@ -15,6 +15,7 @@ import {
   listSessions,
   updateDeferred,
   updateSettings,
+  type Deferred,
 } from "./shared/defer";
 import {
   fetchSessionWindow,
@@ -37,6 +38,10 @@ import { WorkspaceLabels } from "./server/labels";
 import { DeferredTimeline } from "./server/timeline";
 import { settleGoneTarget } from "./server/settle-gone";
 import { lifecycle } from "./shared/lifecycle";
+
+const hash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
+/** Names a whole queue, so a Defer view knows whether the list it shows is the one the feed talks about. */
+const revisionOf = (items: readonly Deferred[]) => hash(JSON.stringify(items));
 
 export default function contribute(server: PluginServerContext) {
   const labels = new WorkspaceLabels(dataDir(), () => store.list(), withLabelDaemon);
@@ -75,6 +80,7 @@ export default function contribute(server: PluginServerContext) {
     return {
       items: items.map(item => ({ ...item, text: previewText(item.text) })),
       settings: await settings.read(),
+      revision: await store.list().then(revisionOf, () => undefined),
       ...(problem === undefined ? {} : { problem }),
       display: await display.read().catch(() => undefined),
     };
@@ -99,6 +105,7 @@ export default function contribute(server: PluginServerContext) {
     void showRows();
     if (whole === true) return { ...(await queueDocument()), sessionResetsAt: null, usageError: null };
     const all = await store.list();
+    const revision = revisionOf(all);
     const items = agentId === undefined ? all : all.filter((item) => item.agentId === agentId);
     let sessionResetsAt: string | null = null;
     let sessionUsedPct: number | null = null;
@@ -111,7 +118,7 @@ export default function contribute(server: PluginServerContext) {
       usageError = error instanceof Error ? error.message : String(error);
     }
     items.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-    return { ...listedItems(items, { waiting, since }, (text) => createHash("sha256").update(text).digest("hex").slice(0, 16)), sessionResetsAt, sessionUsedPct, usageError, settings: await settings.read() };
+    return { ...listedItems(items, { waiting, since }, hash), sessionResetsAt, sessionUsedPct, usageError, settings: await settings.read(), revision };
   }));
 
   server.handle(listTimelineDeferred, inCall(async ({ agentId }) => {

@@ -109,6 +109,8 @@ export const listDeferred = defineRpc({
     sessionUsedPct: z.number().nullable().optional(),
     usageError: z.string().nullable(),
     settings: SettingsSchema,
+    /** Which queue was read, as the feed names it (`shared/feed.ts`). */
+    revision: z.string().optional(),
     /** In an answer to `feed` only (`shared/feed.ts`). */
     problem: z.enum(["queue", "failed"]).optional(),
     display: DisplayDocumentSchema.optional(),

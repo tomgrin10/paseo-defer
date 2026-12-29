@@ -1,7 +1,7 @@
 import type { PluginButtonContentProps, PluginHostProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useToast } from "@getpaseo/plugin/client/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import React, { useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import type { PopoverCanvasProps } from "./popover-canvas/index";
@@ -9,6 +9,8 @@ import { cancelDeferred, listDeferred, updateDeferred, type Deferred } from "../
 import { DeferComposer, DeferredRow, deferStyles } from "./composer";
 import { offerComposerDraft } from "./handoff";
 import { Button, errorText, GroupLabel, tickFor, useNow } from "./kit";
+import { useFollowedList } from "./followed-list";
+import type { LiveQueue } from "./live";
 import { notifyDeferChanged } from "./refresh";
 import { useSendNow } from "./send-now";
 import { byDueAt, formatClock, queuedLabel, snoozeTrigger } from "../shared/format";
@@ -26,14 +28,15 @@ import { byDueAt, formatClock, queuedLabel, snoozeTrigger } from "../shared/form
  * the header-button variant of `PluginButtonContentProps` is not reachable
  * here, so the union is narrowed once at the boundary rather than after hooks.
  */
-export function DeferPopoverContent(props: PluginButtonContentProps & { openQueue?: () => void; Canvas?: PopoverCanvas }) {
+export function DeferPopoverContent(props: PluginButtonContentProps & { live: LiveQueue; openQueue?: () => void; Canvas?: PopoverCanvas }) {
   if (props.context !== "agent") return null;
-  return <DeferPopoverBody theme={props.theme} layout={props.layout} agentId={props.agentId} close={props.close} openQueue={props.openQueue} Canvas={props.Canvas} />;
+  return <DeferPopoverBody live={props.live} theme={props.theme} layout={props.layout} agentId={props.agentId} close={props.close} openQueue={props.openQueue} Canvas={props.Canvas} />;
 }
 
 type PopoverCanvas = (props: PopoverCanvasProps) => React.ReactElement;
 
 interface DeferPopoverBodyProps {
+  live: LiveQueue;
   theme: PluginHostProps["theme"];
   layout: PluginHostProps["layout"];
   agentId: string;
@@ -54,7 +57,7 @@ interface DeferPopoverBodyProps {
   Canvas?: PopoverCanvas | undefined;
 }
 
-export function DeferPopoverBody({ theme, layout, agentId, close, openQueue, inDialog = false, onEditingChange, Canvas }: DeferPopoverBodyProps) {
+export function DeferPopoverBody({ live, theme, layout, agentId, close, openQueue, inDialog = false, onEditingChange, Canvas }: DeferPopoverBodyProps) {
   const list = useRpc(listDeferred);
   const cancel = useRpc(cancelDeferred);
   const update = useRpc(updateDeferred);
@@ -72,11 +75,7 @@ export function DeferPopoverBody({ theme, layout, agentId, close, openQueue, inD
     offerComposerDraft(agentId);
   }, [agentId]);
 
-  const queue = useQuery({
-    queryKey,
-    queryFn: () => list({ agentId }),
-    refetchInterval: 10_000,
-  });
+  const queue = useFollowedList(live, { queryKey, queryFn: () => list({ agentId }) });
 
   const invalidate = () => {
     notifyDeferChanged();

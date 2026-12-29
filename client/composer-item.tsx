@@ -8,6 +8,7 @@ import type { Deferred, PillMode } from "../shared/defer";
 import { byDueAt, deferredTitle } from "../shared/format";
 import { tickFor, TimerGlyph, useNow } from "./kit";
 import { IconSwap } from "./motion";
+import type { LiveQueue } from "./live";
 import { DeferPopoverBody } from "./popover";
 
 /**
@@ -75,6 +76,8 @@ export interface ComposerItemDeps {
   items(agentId: string): readonly Deferred[];
   pillMode(): PillMode;
   openQueue(): void;
+  /** What the window's feed last said. */
+  live: LiveQueue;
   /** Fires when the phone/desktop form factor flips. */
   subscribeCompact(listener: () => void): () => void;
   /** Whether the app is laid out for a phone, where the pill is Defer's control instead. */
@@ -226,6 +229,7 @@ export function createDeferComposerItem(deps: ComposerItemDeps): ComponentType<P
             <Modal.Content>
               {open ? (
                 <DeferPopoverBody
+                  live={deps.live}
                   theme={props.theme}
                   layout={props.layout}
                   agentId={agentId}
