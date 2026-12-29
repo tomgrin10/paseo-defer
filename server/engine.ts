@@ -64,7 +64,9 @@ export async function resolveDueAt(
   return { dueAt: anchor, anchorResetsAt: anchor };
 }
 
+/** `by` goes into the message id, which arrives with the message: Paseo names nobody behind what a plugin sends (`says-who-wrote-it`). */
 export function createDeferredRecord(input: {
+  by: "person" | "agent";
   agentId: string;
   text: string;
   trigger: Trigger;
@@ -72,7 +74,7 @@ export function createDeferredRecord(input: {
   anchorResetsAt: string | null;
 }): Deferred {
   return {
-    id: randomUUID(),
+    id: `by-${input.by}:${randomUUID()}`,
     agentId: input.agentId,
     text: input.text,
     trigger: input.trigger,

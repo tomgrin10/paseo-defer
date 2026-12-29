@@ -20,7 +20,7 @@ export function contributeAgentTools(server: PluginServerContext, changed: (pase
       input: z.object({ text: z.string().trim().min(1).max(100000), trigger: TriggerSchema }).strict(),
       async execute(input, { agent, paseo, signal }) {
         if (signal.aborted) throw new Error("Tool call cancelled.");
-        const { item } = await createDeferredItem({ ...input, agentId: agent.id });
+        const { item } = await createDeferredItem({ ...input, agentId: agent.id, by: "agent" });
         await changed(paseo);
         const result = { id: item.id, dueAt: item.dueAt, state: item.state };
         return { text: JSON.stringify(result), structuredContent: result };

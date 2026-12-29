@@ -432,6 +432,7 @@ try {
 
   let createError = null;
   await queue.createDeferredItem({
+    by: "person",
     agentId: "gone-agent",
     text: "never queued",
     trigger: { kind: "sessionReset" },
@@ -442,6 +443,14 @@ try {
     createError === "Error: The target session is gone." && world.resolvedProviders.length === 0,
     "creating an unanchored reset for a missing session is refused",
   );
+
+  world.providers.set("live-agent", "claude");
+  const { item: written } = await queue.createDeferredItem({ by: "person", agentId: "live-agent", text: "later", trigger: { kind: "after", ms: 60000 } });
+  check(written.by === "person", "the queue passes on whose words a message is (`says-who-wrote-it`)");
+  for (const by of ["person", "agent"]) {
+    const { id } = engine.createDeferredRecord({ by, agentId: "a", text: "t", trigger: { kind: "after", ms: 1 }, dueAt: null, anchorResetsAt: null });
+    check(new RegExp(`^by-${by}:[0-9a-f-]{36}$`).test(id), `a message id says it holds a ${by}'s words (\`says-who-wrote-it\`)`);
+  }
 
   await world.lifecycle.teardown?.();
 } catch (error) {

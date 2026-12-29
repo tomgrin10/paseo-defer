@@ -5,6 +5,8 @@ import { store } from "./store";
 import { TARGET_GONE } from "./target-gone";
 
 export async function createDeferredItem(input: {
+  /** Whose words these are. */
+  by: "person" | "agent";
   agentId: string;
   text: string;
   trigger: Trigger;
@@ -18,6 +20,7 @@ export async function createDeferredItem(input: {
   const { dueAt, anchorResetsAt } = await resolveDueAt(input.trigger, createdAt, provider);
   const item = await store.add(
     createDeferredRecord({
+      by: input.by,
       agentId: input.agentId,
       text: input.text,
       trigger: input.trigger,
