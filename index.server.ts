@@ -136,7 +136,7 @@ export default function contribute(server: PluginServerContext) {
   }));
 
   server.handle(createDeferred, inCall(async (input) => {
-    const result = await createDeferredItem(input);
+    const result = await createDeferredItem({ ...input, by: "person" });
     void labels.refresh();
     await showRows();
     return result;

@@ -20,7 +20,7 @@ test("deferred reads and scheduling are bound to the authenticated caller", asyn
   assert.deepEqual((await call(definitions[0], {})).structuredContent.items.map(item => item.id), ["own"]);
   const input = { text: "requested follow-up", trigger: { kind: "after", ms: 60000 } };
   assert.throws(() => definitions[1].input.parse({ ...input, agentId: "other" }));
-  await call(definitions[1], input); assert.equal(created.agentId, "caller"); assert.equal(changed, true);
+  await call(definitions[1], input); assert.equal(created.agentId, "caller"); assert.equal(created.by, "agent"); assert.equal(changed, true);
   const controller = new AbortController(); controller.abort(); created = null;
   await assert.rejects(call(definitions[1], input, { ...context(), signal: controller.signal }), /cancelled/); assert.equal(created, null);
 });

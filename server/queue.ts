@@ -1,10 +1,14 @@
 import type { Deferred, Trigger } from "../shared/defer";
 import { getProviderByAgentId } from "./daemon";
-import { createDeferredRecord, resolveDueAt } from "./engine";
+import { authorOf, createDeferredRecord, resolveDueAt, type Author } from "./engine";
 import { store } from "./store";
 import { TARGET_GONE } from "./target-gone";
 
 export async function createDeferredItem(input: {
+  /** Whose words these are. */
+  by: Author;
+  /** Send again: the message this copies, which decides the author instead of `by`. */
+  again?: string | undefined;
   agentId: string;
   text: string;
   trigger: Trigger;
@@ -18,6 +22,7 @@ export async function createDeferredItem(input: {
   const { dueAt, anchorResetsAt } = await resolveDueAt(input.trigger, createdAt, provider);
   const item = await store.add(
     createDeferredRecord({
+      by: input.again === undefined ? input.by : authorOf((await store.list()).find((item) => item.id === input.again)?.id),
       agentId: input.agentId,
       text: input.text,
       trigger: input.trigger,

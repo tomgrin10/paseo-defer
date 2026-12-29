@@ -154,7 +154,8 @@ async function openWindow(d, chats, { subscribes = true, open = [] } = {}) {
     await act(async () => { views.set(name, create(React.createElement(QueryClientProvider, { client: queries }, React.createElement(defers[name], props)))); });
   }
   const shows = id => JSON.stringify(views.get(id).toJSON() ?? "");
-  const app = { shows, get sidebar() { return sidebar; }, queries, async close() { d.windows.delete(app); await act(async () => { for (const view of views.values()) view.unmount(); }); queries.clear(); await stop(); } };
+  const press = async (id, label) => { const [button] = views.get(id).root.findAll(node => typeof node.type === "string" && node.props.accessibilityLabel === label); assert.ok(button, `${label} in ${id}`); await act(async () => { button.props.onPress(); }); };
+  const app = { shows, press, get sidebar() { return sidebar; }, queries, async close() { d.windows.delete(app); await act(async () => { for (const view of views.values()) view.unmount(); }); queries.clear(); await stop(); } };
   d.windows.add(app);
   for (const name of open) await mount(name);
   return app;
@@ -304,3 +305,19 @@ scenario("open views still follow while the feed is down, and after a queue file
   await until(everywhere(app, "Written while it was down"), "the slow read reaches them");
   await app.close();
 });
+
+/** `says-who-wrote-it`: a copy keeps the author of the message it copies, whichever button makes it. */
+const AUTHORS = { "by-agent:": /^by-agent:[0-9a-f-]{36}$/, "by-person:": /^by-person:[0-9a-f-]{36}$/, "": /^[0-9a-f-]{36}$/ };
+for (const [view, button] of [["a", "Send deferred message again"], ["screen", "Send this message again"]]) for (const [prefix, expected] of Object.entries(AUTHORS)) {
+  scenario(`Send again ${view === "a" ? "in the chat" : "on the Deferred screen"} keeps ${prefix || "an old message's unknown author"}`, async d => {
+    const id = `${prefix}00000000-0000-4000-8000-000000000001`; const at = new Date().toISOString();
+    await writeFile(d.file, JSON.stringify({ version: 1, items: [{ id, agentId: "a", text: "Look at the tests", trigger: { kind: "at", iso: at }, dueAt: at, anchorResetsAt: null, createdAt: at, state: "pending", settledAt: null, error: null }] }));
+    const app = await openWindow(d, ["a"], { open: ["screen"] }); d.w.refuse = "The queue is full"; await pass(30_000, 15_000);
+    await until(() => app.shows(view).includes(button), "the button");
+    d.w.refuse = null; await app.press(view, button);
+    await until(async () => { const items = await d.items(); return items.length === 1 && items[0].id !== id; }, "a fresh copy instead of the failed one");
+    const [copy] = await d.items();
+    assert.match(copy.id, expected); assert.equal(copy.text, "Look at the tests");
+    await app.close();
+  });
+}

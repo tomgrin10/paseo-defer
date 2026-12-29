@@ -129,9 +129,16 @@ export const createDeferred = defineRpc({
     agentId: z.string(),
     text: z.string().min(1),
     trigger: TriggerSchema,
+    /** Send again: the failed message this copies. The copy keeps its author (`says-who-wrote-it`). */
+    again: z.string().optional(),
   }),
   output: z.object({ item: DeferredSchema }),
 });
+
+/** What both Send again buttons ask for: a fresh copy for now, that still belongs to whoever wrote it. */
+export function sendAgain(failed: Pick<Deferred, "id" | "agentId" | "text">) {
+  return { agentId: failed.agentId, text: failed.text, trigger: { kind: "at" as const, iso: new Date().toISOString() }, again: failed.id };
+}
 
 export const updateDeferred = defineRpc({
   name: "defer.update",
