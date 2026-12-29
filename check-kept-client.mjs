@@ -17,6 +17,8 @@ const until = async (ready, what) => { const from = performance.now(); while (pe
 
 /**
  * o.scoped: 0.23.0 (an RPC's client closes with its handler; `server.paseo` stays). Otherwise 0.22.4: one client.
+ * o.agent: "hidden" = in a workspace without a project, which Paseo keeps from a plugin's own client and shows to a
+ *   connection that declares `projectless_workspaces`; "gone" = nobody knows it.
  * o.direct: whether the plugin's own connection can sign in.
  * o.cutSend(n): the nth send reaches the daemon, but its answer never comes back. `w.cut` does the same while it is true.
  */
@@ -27,7 +29,7 @@ async function host(o) {
   const queueFile = join(home, "plugin-data", "defer", "queue.json");
   await mkdir(join(home, "plugin-data", "defer"), { recursive: true });
   await writeFile(queueFile, JSON.stringify({ version: 1, items: o.items ?? [] }));
-  const w = { arrived: [], attempts: [], rows: [], direct: 0, status: "idle", cut: Boolean(o.cut), late: 0 };
+  const w = { arrived: [], attempts: [], rows: [], direct: 0, lookups: 0, status: "idle", cut: Boolean(o.cut), late: 0 };
   // Paseo keeps a receipt per message id: the same request again is answered as done, another one under that id is refused.
   const receipts = new Map();
   const daemonSend = (agentId, text, options, via) => {
@@ -40,12 +42,12 @@ async function host(o) {
     if (w.cut || o.cutSend?.(w.attempts.length)) throw new Error(o.cutMessage ?? CLOSED);
     return {};
   };
-  const agents = () => ({ entries: [{ agent: { id: "agent", provider: "codex", status: w.status, workspaceId: "ws" } }] });
+  const agents = sees => ({ entries: !sees ? [] : [{ agent: { id: "agent", provider: "codex", status: w.status, workspaceId: "ws" } }] });
   const api = (via, open = () => true) => {
     const guard = fn => async (...args) => { if (!open()) { w.late++; throw new Error(CLOSED); } await new Promise(r => setImmediate(r)); if (!open()) { w.late++; throw new Error(CLOSED); } return fn(...args); };
     return {
-      agents: { list: guard(agents), ref: id => ({
-        refresh: guard(() => ({ agent: { id, status: w.status, provider: "codex", workspaceId: "ws" } })),
+      agents: { list: guard(() => agents(!o.agent)), ref: id => ({
+        refresh: guard(() => (o.agent ? null : { agent: { id, status: w.status, provider: "codex", workspaceId: "ws" } })),
         send: guard((text, options) => daemonSend(id, text, options, via)),
         timeline: { append: guard(row => { w.rows.push({ via, row }); }) },
       }) },
@@ -54,10 +56,11 @@ async function host(o) {
     };
   };
   class DaemonClient {
+    constructor(options) { this.sees = o.agent === undefined || (o.agent === "hidden" && options.capabilities?.projectless_workspaces === true); }
     async connect() { w.direct++; if (!o.direct) throw new Error("Password required"); }
     async close() {}
-    async fetchAgents() { return agents(); }
-    async fetchAgent(id) { return { agent: { id, status: w.status, provider: "codex", workspaceId: "ws" } }; }
+    async fetchAgents() { return agents(this.sees); }
+    async fetchAgent(id) { w.lookups++; return !this.sees ? null : { agent: { id, status: w.status, provider: "codex", workspaceId: "ws" } }; }
     async listProviderUsage() { return { providers: [] }; }
     async setWorkspaceLabel() {}
     async sendMessage(id, text, options) { return daemonSend(id, text, options, "direct"); }
@@ -123,6 +126,29 @@ await scenario("0.22.4, no password for a connection of its own: a turn hook len
 });
 await scenario("chat rows on 0.23.0 follow the message with no turn", { scoped: true }, async (h, w) => {
   await create(h); await h.tick(61_000, () => w.rows.at(-1)?.row.data.state === "settled", "the row settles");
+});
+
+for (const [version, scoped] of [["0.23.0", true], ["0.22.4", false]]) {
+  await scenario(`${version}: an agent in a workspace without a project`, { scoped, direct: true, agent: "hidden" }, async (h, w) => {
+    await h.turnEnded(); await create(h);
+    await h.tick(61_000, async () => (await state(h)) !== "pending", "the message settles");
+    assert.equal(await state(h), "sent", `not "${(await h.items())[0].error}"`); assert.deepEqual(w.arrived, [text]);
+  });
+  await scenario(`${version}: the same, and no connection that could see it`, { scoped, agent: "hidden" }, async (h, w) => {
+    await h.turnEnded(); await create(h); const before = w.direct;
+    await h.tick(61_000, () => w.direct >= before + 3, "it keeps looking");
+    assert.equal(await state(h), "pending", "it waits: nobody said the session is gone"); assert.deepEqual(w.arrived, []);
+  });
+  await scenario(`${version}: a session that is really gone`, { scoped, direct: true, agent: "gone" }, async (h, w) => {
+    await h.turnEnded(); await create(h);
+    await h.tick(61_000, async () => (await state(h)) === "failed", "it fails");
+    assert.equal((await h.items())[0].error, "The target session is gone."); assert.deepEqual(w.arrived, []);
+  });
+}
+await scenario("a reset message to an agent the host client can't see", { scoped: true, direct: true, agent: "hidden" }, async (h, w) => {
+  await h.rpc("defer.create", { agentId: "agent", text, trigger: { kind: "sessionReset" } });
+  await h.rpc("defer.list", { agentId: "agent" }); await h.rpc("defer.list", { agentId: "agent" });
+  assert.equal(await state(h), "pending"); assert.ok(w.lookups <= 3, `the provider is not looked up on every poll (${w.lookups})`);
 });
 
 for (const [name, cut] of [["the client closes", {}], ["the wait times out", { cutMessage: "Timeout waiting for message" }], ["the socket drops", { cutMessage: "Transport closed" }]]) {
