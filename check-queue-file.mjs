@@ -68,9 +68,11 @@ try {
       export const readAgentStates = async () => new Map([["agent", "idle"]]);
       export const withAuthenticatedDaemon = async work => work({ sendMessage: (id, text, options) => w.send(options.messageId, options) });
       export const clearCaches = () => {}; export const fetchSessionResetsAt = async () => null; export const getProviderByAgentId = async () => "codex";`;
-    const ticks = []; const realInterval = globalThis.setInterval; globalThis.setInterval = fn => { ticks.push(fn); return 0; };
-    const shared = {}; world.lifecycle = shared;
-    const settle = () => new Promise(r => setTimeout(r, 40)); const tick = async () => { ticks[0](); await settle(); };
+    let rounds = 0; const ticks = []; const realInterval = globalThis.setInterval; globalThis.setInterval = fn => { ticks.push(fn); return 0; };
+    // The engine refreshes the labels as the last thing in every round, so that call says the round is over.
+    const shared = { refreshLabels: async () => { rounds++; } }; world.lifecycle = shared;
+    const round = async n => { const from = performance.now(); while (rounds < n) { if (performance.now() - from > 8e3) assert.fail(`round ${n} never ended`); await new Promise(r => setTimeout(r, 5)); } };
+    const tick = async () => { const next = rounds + 1; ticks[0](); await round(next); };
     try {
       const during = saved([item("cut-short", { state: "sending" }), item("waiting")]);
       await writeFile(file, during.slice(0, -5)); logs.length = 0;
@@ -78,7 +80,7 @@ try {
         b.onResolve({ filter: /^(\.\/daemon|\.\.\/shared\/lifecycle)$/ }, a => ({ path: a.path, namespace: "stub" }));
         b.onLoad({ filter: /.*/, namespace: "stub" }, a => ({ contents: a.path === "./daemon" ? daemon : "export const lifecycle = globalThis.__deferQueueFile.lifecycle;", loader: "js" }));
       } }]);
-      await settle(); await tick(); await tick();
+      await round(1); await tick(); await tick();
       assert.equal(world.sent.length, 0); assert.equal(await readFile(file, "utf8"), during.slice(0, -5), "kept"); assert.equal(logs.length, 1, `one log line, got ${logs.length}`);
       await writeFile(file, during); await tick();
       const states = async () => Object.fromEntries(JSON.parse(await readFile(file, "utf8")).items.map(i => [i.id, i.state]));
