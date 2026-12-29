@@ -790,7 +790,7 @@ try {
     "the host tooltip, and the phone sheet's title, summarise the queue",
   );
   check(typeof registration?.button?.icon === "function", "the pill's icon is the live timer component");
-  check(liveQueue.waiting().length === 1, "the pill's poll publishes the queue for the sidebar row");
+  check(liveQueue.waiting().length === 1, "the queue read is published for the sidebar row");
 
   // The pill toggles the preview card; the card is what opens the panel.
   registration?.onPress();

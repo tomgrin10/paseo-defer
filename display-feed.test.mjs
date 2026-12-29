@@ -7,7 +7,7 @@ import ts from "typescript";
 const require = createRequire(import.meta.url);
 const sdk = {
   defineSettings: definition => definition,
-  settingsRpc: id => ({ read: { name: `settings.${id}.read` } }),
+  defineRpc: definition => definition,
 };
 function load(path, extra = {}) {
   const source = ts.transpileModule(readFileSync(new URL(path, import.meta.url), "utf8"), {
@@ -19,6 +19,9 @@ function load(path, extra = {}) {
     if (id === "@getpaseo/plugin") return sdk;
     if (id === "zod") return require(id);
     if (id === "./settings-feed/index") return load("./client/settings-feed/index.ts");
+    if (id === "./display") return load("./shared/display.ts");
+    if (id === "./defer" || id === "../shared/defer") return load("./shared/defer.ts");
+    if (id === "../shared/feed") return load("./shared/feed.ts");
     return {};
   }, module, module.exports);
   return module.exports;
@@ -32,26 +35,31 @@ function fixture(feeds) {
   });
   let visible = true, reads = 0, push, closed = 0, removed = 0;
   let values = shared.displayPreferences.schema.parse({ showSidebar: true });
+  const document = display => ({ items: [], settings: { pillMode: "always" }, display });
   const register = () => { visible = true; return () => { visible = false; }; };
   const client = {
     addSidebarHeaderItem: register,
     addSettingsScreen: () => () => { removed++; },
     addCommandCenterItem: () => () => { removed++; },
     addScreen: () => () => { removed++; },
-    rpc: async () => { reads++; return { status: "ready", revision: String(reads), values }; },
+    rpc: async () => { reads++; return document({ status: "ready", revision: String(reads), values }); },
     ...(feeds ? { subscribe(contract, _input, event) {
-      assert.equal(contract.name, shared.displayFeed.name);
+      assert.equal(contract.name, "defer.feed");
       push = event;
       return Object.assign(() => { closed++; }, { ready: Promise.resolve() });
     } } : {}),
   };
-  const stop = contributeDisplay(client);
+  // The settings arrive on the window's one queue feed.
+  const live = load("./client/live.ts").createLiveQueue();
+  const stopDisplay = contributeDisplay(client, live);
+  const feed = load("./client/queue-feed.ts").followQueue(client, live);
+  const stop = () => { feed.stop(); stopDisplay(); };
   return {
     stop, get visible() { return visible; }, get reads() { return reads; },
     get closed() { return closed; }, get removed() { return removed; },
     setValues(next) { values = shared.displayPreferences.schema.parse(next); },
-    change(next) { push?.({ status: "ready", revision: "changed", values: shared.displayPreferences.schema.parse(next) }); },
-    invalid() { push?.({ status: "ready", values: { showSidebar: "invalid" } }); },
+    change(next) { push?.(document({ status: "ready", revision: "changed", values: shared.displayPreferences.schema.parse(next) })); },
+    invalid() { push?.(document({ status: "ready", values: { showSidebar: "invalid" } })); },
   };
 }
 function timers() {

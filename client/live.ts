@@ -1,10 +1,11 @@
 import { useSyncExternalStore } from "react";
-import type { Deferred } from "../shared/defer";
+import type { Deferred, Settings } from "../shared/defer";
+import { isWaiting, type QueueDocument } from "../shared/feed";
 
 /**
- * The waiting queue as the pill's poll last read it, for views that sit
- * outside any panel: the pill's icon and the sidebar row. One per plugin
- * installation, so two connected hosts never share a queue.
+ * What the window's one feed last said (`client/queue-feed.ts`), for every view
+ * outside a panel: the chats, the pill, the sidebar row and the row badges. One
+ * per plugin installation, so two connected hosts never share a queue.
  */
 export interface LiveQueue {
   subscribe(listener: () => void): () => void;
@@ -14,7 +15,21 @@ export interface LiveQueue {
   forAgent(agentId: string): readonly Deferred[];
   /** Waiting messages addressed to the sessions of one workspace. */
   forWorkspace(workspaceId: string): readonly Deferred[];
-  publish(items: readonly Deferred[]): void;
+  /** What stays pinned in one chat: waiting messages, and failed ones. The same array until it changes. */
+  pinned(agentId: string): readonly Deferred[];
+  /** The queue can't be read right now; what is shown may be old. */
+  failing(): boolean;
+  /** Counts the queues published. */
+  queueRevision(): number;
+  /** Null until the queue was read once. */
+  settings(): Settings | null;
+  display(): QueueDocument["display"];
+  /** Changes when a display setting is changed in this window, so an older read can't undo it. */
+  displayRevision(): number;
+  displayChanged(): void;
+  publish(document: QueueDocument): void;
+  /** The queue could not be reached. */
+  fail(): void;
   /**
    * Where each session lives, agentId -> workspaceId, from the agent stream the
    * pill entrypoint already follows. Closed sessions included: a message waits
@@ -31,6 +46,12 @@ export function createLiveQueue(): LiveQueue {
   let placed: ReadonlyMap<string, string> = new Map();
   let byWorkspace = new Map<string, Deferred[]>();
   let version = 0;
+  let pinned = new Map<string, readonly Deferred[]>();
+  let queueRevision = 0;
+  let failing = false;
+  let settings: Settings | null = null;
+  let display: QueueDocument["display"];
+  let displayRevision = 0;
   const listeners = new Set<() => void>();
   return {
     subscribe(listener) {
@@ -46,8 +67,28 @@ export function createLiveQueue(): LiveQueue {
       placed = new Map(workspaces);
       announce();
     },
-    publish(items) {
-      all = items.filter((item) => item.state === "pending" || item.state === "sending");
+    pinned: (agentId) => pinned.get(agentId) ?? NONE,
+    failing: () => failing,
+    queueRevision: () => queueRevision,
+    settings: () => settings,
+    display: () => display,
+    displayRevision: () => displayRevision,
+    displayChanged() { displayRevision += 1; },
+    fail() {
+      if (failing) return;
+      failing = true;
+      announce();
+    },
+    publish(document) {
+      failing = document.problem !== undefined;
+      if (document.display !== undefined) display = document.display;
+      // Nothing was read, so everything shown stays.
+      if (document.problem === "queue") return announce();
+      queueRevision += 1;
+      settings = document.settings;
+      const shown = document.problem === "failed" ? [...document.items, ...[...pinned.values()].flat().filter((item) => item.state === "failed")] : document.items;
+      pinned = groupPinned(shown, pinned);
+      all = document.items.filter(isWaiting).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
       byAgent = new Map();
       for (const item of all) {
         const list = byAgent.get(item.agentId);
@@ -70,6 +111,17 @@ export function createLiveQueue(): LiveQueue {
     version += 1;
     for (const listener of [...listeners]) listener();
   }
+}
+
+/** Per session; a session whose messages did not change keeps its array, so its chat does not draw again. */
+function groupPinned(items: readonly Deferred[], before: ReadonlyMap<string, readonly Deferred[]>): Map<string, readonly Deferred[]> {
+  const next = new Map<string, readonly Deferred[]>();
+  for (const item of items) next.set(item.agentId, [...(next.get(item.agentId) ?? NONE), item]);
+  for (const [agentId, list] of next) {
+    const old = before.get(agentId);
+    if (old !== undefined && JSON.stringify(old) === JSON.stringify(list)) next.set(agentId, old);
+  }
+  return next;
 }
 
 function sameMap(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean {

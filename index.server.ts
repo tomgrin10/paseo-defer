@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { contributeAgentTools } from "./server/native-tools";
-import { registerSettingsFeed } from "./server/settings-feed/index";
-import { displayFeed, displayPreferences } from "./shared/display";
+import { serveQueueFeed } from "./server/queue-feed";
+import { displayPreferences } from "./shared/display";
+import { isWaiting, previewText, type QueueDocument } from "./shared/feed";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   cancelDeferred,
@@ -63,16 +64,40 @@ export default function contribute(server: PluginServerContext) {
   });
   // A message that wasn't sent also shows in Follow-up's Needs you when Follow-up is there; nothing else changes.
   const attention = deferAttention(defaultCaller(withDaemon as never));
-  observeWrites(items => attention.observe(items));
+  const display = server.registerSettings(displayPreferences) as unknown as { read(): Promise<QueueDocument["display"]>; subscribe?(listener: () => void): () => void };
+  /** What every app window shows outside a Defer view (`one-feed-per-window`). */
+  async function queueDocument(): Promise<QueueDocument> {
+    let problem: QueueDocument["problem"];
+    const items = await timeline.visibleItems().catch(async () => {
+      problem = "failed";
+      return (await store.list()).filter(isWaiting);
+    }).catch(() => { problem = "queue"; return []; });
+    return {
+      items: items.map(item => ({ ...item, text: previewText(item.text) })),
+      settings: await settings.read(),
+      ...(problem === undefined ? {} : { problem }),
+      display: await display.read().catch(() => undefined),
+    };
+  }
+  const feed = serveQueueFeed(server, queueDocument);
+  const stopDisplay = display.subscribe?.(() => void feed.refresh());
+  observeWrites(items => {
+    attention.observe(items);
+    void feed.refresh();
+  });
   void store.list().then(items => attention.observe(items), () => undefined);
   lifecycle.refreshLabels = () => labels.refreshIfChanged();
-  lifecycle.refreshTimeline = showRows;
+  lifecycle.refreshTimeline = () => {
+    // Each engine tick: brings back a queue file that reads again. Pushes nothing when nothing changed.
+    void feed.refresh();
+    return showRows();
+  };
   const removeStarted = server.on("agent.turn_started", (_, { paseo }) => usePaseo(paseo));
   const removeEnded = server.on("agent.turn_ended", (_, { paseo }) => usePaseo(paseo));
   void labels.refresh();
-  const stopDisplayFeed = registerSettingsFeed(server, displayFeed, server.registerSettings(displayPreferences));
-  server.handle(listDeferred, inCall(async ({ agentId, usageAgentId, waiting, since }) => {
+  server.handle(listDeferred, inCall(async ({ agentId, usageAgentId, waiting, feed: whole, since }) => {
     void showRows();
+    if (whole === true) return { ...(await queueDocument()), sessionResetsAt: null, usageError: null };
     const all = await store.list();
     const items = agentId === undefined ? all : all.filter((item) => item.agentId === agentId);
     let sessionResetsAt: string | null = null;
@@ -95,7 +120,9 @@ export default function contribute(server: PluginServerContext) {
   }));
 
   server.handle(updateSettings, inCall(async (patch) => {
-    return { settings: await settings.write(patch) };
+    const saved = await settings.write(patch);
+    void feed.refresh();
+    return { settings: saved };
   }));
   server.handle(listSessions, inCall(async (_) => {
     return { sessions: await fetchSessions() };
@@ -141,7 +168,8 @@ export default function contribute(server: PluginServerContext) {
   return async () => {
     observeWrites(null);
     attention.stop();
-    stopDisplayFeed();
+    stopDisplay?.();
+    feed.stop();
     const teardown = lifecycle.teardown;
     lifecycle.teardown = null;
     lifecycle.refreshLabels = null;

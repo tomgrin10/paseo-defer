@@ -223,7 +223,7 @@ try {
 
   // A message is cancelled: the next poll clears the row.
   queue = queue.filter((d) => d.id !== "d1");
-  live.publish(queue);
+  live.publish({ items: queue, settings: { pillMode: "always" } });
   check(badgeFor(Item, "ws-1") === null, "once nothing waits, the row draws nothing");
 
   check(host.lists === 1, `no extra agent list: the badge reuses the pill's observation (lists ${host.lists})`);

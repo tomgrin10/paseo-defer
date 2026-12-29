@@ -227,34 +227,34 @@ try {
   find(render(props), "Send deferred message now").props.onPress(); await new Promise(resolve => setImmediate(resolve));
   assert.ok(!JSON.stringify(render(props)).includes("Connection lost"));
   props.item.data.state = "sending"; assert.equal(find(render(props), "Send deferred message now"), null); assert.equal(find(render(props), "Cancel deferred message"), null); assert.equal(find(render(props), "Edit deferred message"), null); assert.equal(find(render(props), "Delete deferred message"), null);
-  const footerBuild = await build({ entryPoints: ["client/timeline-footer.tsx"], bundle: true, write: false, format: "cjs", platform: "neutral", external: ["react", "react/jsx-runtime", "react-native", "@getpaseo/plugin/client", "@tanstack/react-query", "./timeline", "./refresh", "zod"] });
-  let footerQueue = { data: { items: [] }, error: null, refetch: () => {} }; let refreshes = 0;
+  const footerBuild = await build({ entryPoints: ["client/timeline-footer.tsx"], bundle: true, write: false, format: "cjs", platform: "neutral", external: ["react", "react/jsx-runtime", "react-native", "@getpaseo/plugin/client", "./timeline", "./refresh", "zod", "@getpaseo/plugin"] });
+  const footerQueue = { items: [], failing: false }; let refreshes = 0;
+  const footerLive = { subscribe: () => () => {}, pinned: agentId => (agentId === "agent" ? footerQueue.items : []), failing: () => footerQueue.failing };
   const footerUI = instantiateBundle(footerBuild.outputFiles[0].text, id => {
     if (id === "zod") return require(id);
     if (id === "react/jsx-runtime") return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
     if (id === "react-native") return { Text: "Text", View: "View", Pressable: "Pressable" };
-    if (id === "react") return { useEffect: () => {} };
-    if (id === "@getpaseo/plugin/client") return { useRpc: () => async () => ({ items: [] }) };
-    if (id === "@tanstack/react-query") return { useQuery: () => footerQueue };
+    if (id === "react") return { useCallback: f => f, useSyncExternalStore: (_subscribe, read) => read() };
+    if (id === "@getpaseo/plugin") return { defineRpc: d => d, defineSettings: d => d };
     if (id === "./timeline") return { DeferredMessage: "DeferredMessage" };
-    if (id === "./refresh") return { onDeferChanged: () => () => {} };
+    if (id === "./refresh") return { notifyDeferChanged: () => { refreshes++; } };
     throw new Error(`Unexpected module ${id}`);
   });
   // Paseo 0.20.3's chat footer (addChatFooterItem): feature-checked, never version-sniffed.
   assert.equal(footerUI.contributePinnedTimeline({}), null, "a host without addChatFooterItem keeps the inline cards");
   assert.equal(footerUI.contributePinnedTimeline({ addTimelineFooter: () => { throw new Error("the never-shipped API must not be called"); } }), null);
   let footerContribution; let footerRemoved = 0;
-  const removeFooter = footerUI.contributePinnedTimeline({ addChatFooterItem: value => { footerContribution = value; return () => { footerRemoved++; }; } });
+  const removeFooter = footerUI.contributePinnedTimeline({ addChatFooterItem: value => { footerContribution = value; return () => { footerRemoved++; }; } }, footerLive);
   assert.deepEqual(Object.keys(footerContribution).sort(), ["Component", "id"], "addChatFooterItem takes only id and Component");
   assert.equal(footerContribution.id, "deferred-messages");
   assert.equal(typeof removeFooter, "function"); removeFooter(); assert.equal(footerRemoved, 1, "the footer's cleanup is handed back");
   const footerProps = { ...props, host: { id: "host" } };
   assert.equal(footerContribution.Component(footerProps), null);
-  footerQueue.data.items = [{ ...visibility.world.items[0], state: "pending", text: "x".repeat(10000) }];
+  footerQueue.items = [{ ...visibility.world.items[0], state: "pending", text: "x".repeat(10000) }];
   const pinnedTree = footerContribution.Component(footerProps);
   assert.equal(pinnedTree.props.style.paddingHorizontal, 8, "the footer gets no host gutter, so it adds the chat rows' own 8px (Paseo's streamItemWrapper)");
   const card = pinnedTree.props.children[0][0]; assert.ok(card.props.item.data.text.length <= 2001);
-  footerQueue.error = new Error("Disconnected"); footerQueue.refetch = () => { refreshes++; };
+  footerQueue.failing = true;
   const failedFooter = footerContribution.Component(footerProps); assert.ok(JSON.stringify(failedFooter).includes("Could not refresh deferred messages")); find(failedFooter, "Retry deferred messages").props.onPress(); assert.equal(refreshes, 1);
 
   // Defer's own agent tools become one-line chat rows; nothing else is touched.

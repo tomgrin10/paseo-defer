@@ -25,7 +25,7 @@ export default function contribute(host: PluginClientContext) {
   const Overview = (props: PluginScreenProps) => <DeferOverview {...props} openSettings={openSettings} />;
 
   // Paseo 0.20.3+ pins waiting messages under the chat; the inline cards hide there.
-  const removeFooter = contributePinnedTimeline(client);
+  const removeFooter = contributePinnedTimeline(client, live);
   const removers: (() => unknown)[] = [
     ...(removeFooter ? [removeFooter] : []),
     contributeTimeline(client, { pinned: removeFooter !== null }),

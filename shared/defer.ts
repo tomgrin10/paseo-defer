@@ -44,6 +44,9 @@ export type Settings = z.infer<typeof SettingsSchema>;
 
 export const DEFAULT_SETTINGS: Settings = SettingsSchema.parse({});
 
+/** The saved display settings as the host hands them over; the queue feed carries them (`shared/feed.ts`). */
+export const DisplayDocumentSchema = z.object({ status: z.string(), revision: z.string().optional(), values: z.unknown().optional(), error: z.string().optional() });
+
 /** What one `defer.list` call gets of the sorted items (invariant `small-list`). */
 export function listedItems(items: readonly Deferred[], input: { waiting?: boolean; since?: string }, hash: (text: string) => string): { items: Deferred[]; version?: string; unchanged?: boolean } {
   const wanted = input.waiting === true ? items.filter((item) => item.state === "pending" || item.state === "sending") : [...items];
@@ -74,6 +77,7 @@ export const listSessions = defineRpc({
   output: z.object({ sessions: z.array(SessionSchema) }),
 });
 
+/** Not asked by this version: an app window that still runs the bundle from before the feed does. */
 export const listTimelineDeferred = defineRpc({
   name: "defer.timeline",
   input: z.object({ agentId: z.string() }),
@@ -89,6 +93,8 @@ export const listDeferred = defineRpc({
     usageAgentId: z.string().optional(),
     /** Only what still waits: all the pill, the row badges and the settings need. */
     waiting: z.boolean().optional(),
+    /** What the window's feed carries, for a window without one (`one-feed-per-window`). Wins over the rest. */
+    feed: z.boolean().optional(),
     /** The `version` of the items the caller has ("" for none): unchanged items aren't sent again. */
     since: z.string().optional(),
   }),
@@ -102,8 +108,10 @@ export const listDeferred = defineRpc({
     /** Share of that window already used (0–100). Optional so older daemons still parse. */
     sessionUsedPct: z.number().nullable().optional(),
     usageError: z.string().nullable(),
-    /** Carried here because the pill already polls this call. */
     settings: SettingsSchema,
+    /** In an answer to `feed` only (`shared/feed.ts`). */
+    problem: z.enum(["queue", "failed"]).optional(),
+    display: DisplayDocumentSchema.optional(),
   }),
 });
 
