@@ -131,7 +131,7 @@ await scenario("chat rows on 0.23.0 follow the message with no turn", { scoped: 
 for (const [version, scoped] of [["0.23.0", true], ["0.22.4", false]]) {
   await scenario(`${version}: an agent in a workspace without a project`, { scoped, direct: true, agent: "hidden" }, async (h, w) => {
     await h.turnEnded(); await create(h);
-    await h.tick(61_000, async () => (await state(h)) !== "pending", "the message settles");
+    await h.tick(61_000, async () => ["sent", "failed"].includes(await state(h)), "the message settles");
     assert.equal(await state(h), "sent", `not "${(await h.items())[0].error}"`); assert.deepEqual(w.arrived, [text]);
   });
   await scenario(`${version}: the same, and no connection that could see it`, { scoped, agent: "hidden" }, async (h, w) => {
