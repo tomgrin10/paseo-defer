@@ -30,20 +30,48 @@ function serialize<T>(work: () => Promise<T>): Promise<T> {
   return next;
 }
 
+/**
+ * `queue.json` is there but can't be read (`unreadable-queue-is-not-empty`). Read as an empty queue, the next save would
+ * replace the file and lose every waiting message, so every read and write refuses until the file works again.
+ */
+class QueueUnreadableError extends Error {
+  // The engine knows it by name.
+  override name = "QueueUnreadableError";
+  constructor() {
+    super("Defer can't read its saved messages (plugin-data/defer/queue.json in Paseo's home folder), so it changed nothing. The file is kept: repair it, or move it away to start with an empty list.");
+  }
+}
+
+/** The problem already in the log; the engine reads every 15 s. */
+let logged: string | null = null;
+
+function unreadable(reason: string): QueueUnreadableError {
+  if (logged !== reason) console.error(`[defer] can't read queue.json (${reason}); the file is kept and nothing is saved over it`);
+  logged = reason;
+  return new QueueUnreadableError();
+}
+
 async function readAll(): Promise<Deferred[]> {
+  let raw: string;
   try {
-    const raw = await readFile(filePath(), "utf8");
-    const parsed = FileSchema.safeParse(JSON.parse(raw));
-    if (parsed.success) return parsed.data.items;
-    console.error("[defer] queue file failed validation; starting from empty", parsed.error.message);
-    return [];
+    raw = await readFile(filePath(), "utf8");
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT") {
-      console.error("[defer] could not read queue file; starting from empty", String(error));
-    }
+    if (code !== "ENOENT") throw unreadable(code ?? "read error");
+    logged = null;
     return [];
   }
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    // The parser's own message can quote the file, and with it a message.
+    throw unreadable("not valid JSON");
+  }
+  const parsed = FileSchema.safeParse(value);
+  if (!parsed.success) throw unreadable(`unknown format at ${parsed.error.issues[0]?.path.join(".") || "the top"}`);
+  logged = null;
+  return parsed.data.items;
 }
 
 /** Hears every saved queue (`server/attention.ts`); a listener never fails a save. */
