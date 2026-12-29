@@ -1,11 +1,13 @@
 import { type PluginAgentPanelProps, useAgent, useRpc, useWorkspace } from "@getpaseo/plugin/client";
 import { useToast } from "@getpaseo/plugin/client/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import React, { useMemo, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { cancelDeferred, clearSettled, listDeferred, updateDeferred, type Deferred } from "../shared/defer";
 import { DeferComposer, DeferredRow, deferStyles } from "./composer";
 import { Button, Card, errorText, GroupLabel, text, tickFor, useNow } from "./kit";
+import { useFollowedList } from "./followed-list";
+import type { LiveQueue } from "./live";
 import { notifyDeferChanged } from "./refresh";
 import { useSendNow } from "./send-now";
 import { tabular, toneColor } from "./theme";
@@ -16,8 +18,8 @@ import { byDueAt, describeActivity, formatClock, queuedLabel, snoozeTrigger } fr
  * `/defer` line that named no time. The pill's popover covers the same ground
  * in place; this is the roomier version with the session's recent activity.
  */
-export function DeferPanel(props: PluginAgentPanelProps) {
-  const { theme, layout, workspaceId, navigation } = props;
+export function DeferPanel(props: PluginAgentPanelProps & { live: LiveQueue }) {
+  const { live, theme, layout, workspaceId, navigation } = props;
   const agentId = props.params?.agentId ?? props.agentId;
   const agent = useAgent(agentId, (snapshot) => ({ status: snapshot.status, title: snapshot.title }));
   const workspace = useWorkspace(workspaceId, (snapshot) => ({ name: snapshot.name, title: snapshot.title }));
@@ -31,11 +33,7 @@ export function DeferPanel(props: PluginAgentPanelProps) {
 
   const [editingId, setEditingId] = useState<string | null>(null);
 
-  const queue = useQuery({
-    queryKey,
-    queryFn: () => list({ agentId }),
-    refetchInterval: 10_000,
-  });
+  const queue = useFollowedList(live, { queryKey, queryFn: () => list({ agentId }) });
 
   const invalidate = () => {
     notifyDeferChanged();

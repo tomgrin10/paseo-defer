@@ -413,7 +413,7 @@ export function contributeClient(client: PluginClientContext, live: LiveQueue = 
 
   /** The popover, with a way through to every session's queue. */
   function PopoverContent(props: PluginButtonContentProps) {
-    return <DeferPopoverContent {...props} Canvas={Canvas} openQueue={() => client.openScreen({ screenId: "overview" })} />;
+    return <DeferPopoverContent {...props} live={live} Canvas={Canvas} openQueue={() => client.openScreen({ screenId: "overview" })} />;
   }
 
   /**
@@ -817,6 +817,7 @@ export function contributeClient(client: PluginClientContext, live: LiveQueue = 
           items: (agentId) => store.items(agentId),
           // Until the saved mode is read, act as "waiting" so a waiting-only user never sees a flash.
           pillMode: () => (readQueue ? pillMode : "waiting"),
+          live,
           openQueue: () => client.openScreen({ screenId: "overview" }),
           subscribeCompact: (listener) => formFactor.subscribe(listener),
           compact: () => formFactor.compact(),

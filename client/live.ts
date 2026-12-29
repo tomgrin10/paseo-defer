@@ -21,6 +21,8 @@ export interface LiveQueue {
   failing(): boolean;
   /** Counts the queues published. */
   queueRevision(): number;
+  /** Names the whole queue, settled messages included; null until it was read once. */
+  revision(): string | null;
   /** Null until the queue was read once. */
   settings(): Settings | null;
   display(): QueueDocument["display"];
@@ -50,6 +52,7 @@ export function createLiveQueue(): LiveQueue {
   let queueRevision = 0;
   let failing = false;
   let settings: Settings | null = null;
+  let revision: string | null = null;
   let display: QueueDocument["display"];
   let displayRevision = 0;
   const listeners = new Set<() => void>();
@@ -70,6 +73,7 @@ export function createLiveQueue(): LiveQueue {
     pinned: (agentId) => pinned.get(agentId) ?? NONE,
     failing: () => failing,
     queueRevision: () => queueRevision,
+    revision: () => revision,
     settings: () => settings,
     display: () => display,
     displayRevision: () => displayRevision,
@@ -86,6 +90,7 @@ export function createLiveQueue(): LiveQueue {
       if (document.problem === "queue") return announce();
       queueRevision += 1;
       settings = document.settings;
+      revision = document.revision ?? null;
       const shown = document.problem === "failed" ? [...document.items, ...[...pinned.values()].flat().filter((item) => item.state === "failed")] : document.items;
       pinned = groupPinned(shown, pinned);
       all = document.items.filter(isWaiting).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));

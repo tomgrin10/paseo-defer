@@ -20,7 +20,7 @@ for (const [entry, exported] of [["panel", "DeferPanel"], ["popover", "DeferPopo
     if (id === "react") return {
       useState: initial => { const index = cursor++; if (!(index in slots)) slots[index] = initial; return [slots[index], value => { slots[index] = value; }]; },
       useRef: initial => { const index = cursor++; return slots[index] ??= { current: initial }; },
-      useEffect() {}, useMemo: fn => fn(),
+      useEffect() {}, useMemo: fn => fn(), useSyncExternalStore: (_, read) => read(),
     };
     if (id === "react-native") return { Text: "Text", View: "View", Pressable: "Pressable", ScrollView: "ScrollView", TextInput: "TextInput" };
     if (id === "@getpaseo/plugin/client/ui") return { Icon: "Icon", Modal: "Modal", TextInput: "TextInput", useToast: () => ({ show: message => messages.push(message), error: message => errors.push(message) }) };
@@ -42,7 +42,7 @@ for (const [entry, exported] of [["panel", "DeferPanel"], ["popover", "DeferPopo
     if (id === "./refresh") return { notifyDeferChanged: () => { notifications++; } };
     throw Error(`Unexpected module ${id}`);
   });
-  const props = { theme: { colors: {} }, layout: { compact: true }, agentId: "agent", workspaceId: "workspace", context: "agent", close() {} };
+  const props = { theme: { colors: {} }, layout: { compact: true }, agentId: "agent", workspaceId: "workspace", context: "agent", close() {}, live: { subscribe: () => () => {}, revision: () => null, failing: () => false } };
   const render = () => {
     cursor = 0;
     let tree = graph[exported](props);

@@ -32,7 +32,7 @@ let busy = 0;
 const turn = () => new Promise(resolve => setImmediate(resolve));
 async function until(ready, what) {
   const from = performance.now();
-  while (performance.now() - from < 8_000) { if (await ready()) return; await act(turn); }
+  while (performance.now() - from < 8_000) { if (await ready()) return; await act(async () => { mock.timers.tick(1); /* React Query answers through a timer */ await turn(); }); }
   assert.fail(`never happened: ${what}`);
 }
 
@@ -70,7 +70,7 @@ async function daemon() {
     id === "@getpaseo/client/internal/daemon-client" ? { DaemonClient } : id.startsWith("@getpaseo/plugin") ? sdk : require(id));
   const cleanup = await module.default(server);
   return {
-    w, file, handlers,
+    w, file, handlers, windows: new Set(),
     async rpc(contract, input) {
       w.calls.push(contract.name);
       if (contract.name === "settings.display.read") return displayDocument();
@@ -102,6 +102,7 @@ async function daemon() {
     setDisplay(values) { w.display = values; for (const fn of w.displayHeard) fn(displayDocument()); },
     async items() { return JSON.parse(await readFile(file, "utf8")).items; },
     async stop() {
+      for (const app of [...this.windows]) await app.close(); // left open by a failed scenario
       await cleanup();
       assert.equal(w.displayHeard.size, 0, "the display settings are let go on unload");
       mock.timers.reset(); Object.assign(console, log);
@@ -116,27 +117,28 @@ const WIDE = { width: 1e4, height: 1e4 };
 const PROPS = { theme: { colors: COLORS }, layout: { compact: false, platform: "web" }, host: { id: "host", label: "Host" } };
 
 /** One app window: the real client entry, with a chat footer mounted per open chat. */
-async function openWindow(d, chats, { subscribes = true } = {}) {
-  let footer; let sidebar = 0; const pills = new Map();
+async function openWindow(d, chats, { subscribes = true, open = [] } = {}) {
+  let footer; const defers = {}; let sidebar = 0; const pills = new Map();
   const off = () => () => {};
   const host = {
-    paseo: { observeEvents() {}, agents: { list: async () => ({ entries: [] }), subscribe: off, ref: () => ({ setMetadata: async () => {} }) } },
+    paseo: { ...(open.includes("popover") ? {} : { observeEvents() {} }), agents: { list: async () => ({ entries: open.includes("popover") ? [{ agent: { id: "a", status: "idle", workspaceId: "ws" } }] : [] }), subscribe: off, ref: () => ({ setMetadata: async () => {} }) } },
     rpc: (contract, input) => d.rpc(contract, input),
     ...(subscribes ? { subscribe: d.subscribe } : {}),
     addChatFooterItem: item => { footer = item.Component; return () => {}; },
-    addTimelineRenderer: off, addTimelineTransformer: off, addScreen: off, addAgentPanel: off, addCommandCenterItem: off, addSlashCommand: off, addSettingsScreen: off,
+    addTimelineRenderer: off, addTimelineTransformer: off,
+    addScreen: screen => { defers.screen = screen.Component; return () => {}; }, addAgentPanel: panel => { defers.panel = panel.Component; return () => {}; }, addCommandCenterItem: off, addSlashCommand: off, addSettingsScreen: off,
     addSidebarHeaderItem: () => { sidebar++; return () => { sidebar--; }; },
-    addComposerPillItem: off, addAction: off,
+    ...(open.includes("popover") ? {} : { addComposerPillItem: off }), addAction: off,
     addComposerPill: pill => { pills.set(pill.agentId, pill); return { update() {}, remove() { pills.delete(pill.agentId); } }; },
     openPanel() {}, openScreen() {}, openSettings() {},
   };
   const native = new Proxy({ StyleSheet: { create: s => s }, Dimensions: { get: () => WIDE, addEventListener: () => ({ remove() {} }) }, AccessibilityInfo: { isReduceMotionEnabled: async () => true, addEventListener: () => ({ remove() {} }) }, Platform: { OS: "web", select: o => o.web ?? o.default },
-    Animated: { Value: class { constructor(v) { this.v = v; } setValue(v) { this.v = v; } interpolate() { return this; } stopAnimation() {} }, timing: () => ({ start(cb) { cb?.({ finished: true }); }, stop() {} }), View: "AnimatedView", Text: "AnimatedText" }, Easing: new Proxy({}, { get: () => () => () => 0 }) }, { get: (t, k) => t[k] ?? (typeof k === "string" ? k : undefined) });
-  const ui = new Proxy({ useToast: () => ({ show() {}, error() {} }) }, { get: (t, k) => t[k] ?? (typeof k === "string" && k !== "__esModule" ? k : undefined), has: () => true });
+    Animated: { ...Object.fromEntries(["sequence", "loop", "parallel", "delay", "spring"].map(name => [name, () => ({ start() {}, stop() {} })])), Value: class { constructor(v) { this.v = v; } setValue(v) { this.v = v; } interpolate() { return this; } stopAnimation() {} }, timing: () => ({ start(cb) { cb?.({ finished: true }); }, stop() {} }), View: "AnimatedView", Text: "AnimatedText" }, Easing: new Proxy({}, { get: () => () => () => 0 }) }, { get: (t, k) => t[k] ?? (typeof k === "string" ? k : undefined) });
+  const ui = new Proxy({ Modal: Object.assign(({ open, children }) => (open ? children : null), { Content: "ModalContent" }), useToast: () => ({ show() {}, error() {} }) }, { get: (t, k) => t[k] ?? (typeof k === "string" && k !== "__esModule" ? k : undefined), has: () => true });
   const module = instantiateBundle(clientBuild.outputFiles[0].text, id => {
     if (id === "react-native") return native;
     if (id === "@getpaseo/plugin") return sdk;
-    if (id === "@getpaseo/plugin/client") return { useRpc: contract => input => host.rpc(contract, input), useSettings: () => ({ status: "loading" }) };
+    if (id === "@getpaseo/plugin/client") return { useRpc: contract => input => host.rpc(contract, input), useSettings: () => ({ status: "loading" }), useAgent: () => ({ status: "idle", title: "Fixture" }), useWorkspace: () => ({ name: "Fixture" }) };
     if (id === "@getpaseo/plugin/client/ui") return ui;
     return require(id);
   });
@@ -146,8 +148,16 @@ async function openWindow(d, chats, { subscribes = true } = {}) {
   await act(async () => {
     for (const id of chats) views.set(id, create(React.createElement(QueryClientProvider, { client: queries }, React.createElement(footer, { ...PROPS, agentId: id, workspaceId: "ws" }))));
   });
+  async function mount(name) {
+    if (name === "popover") { await until(() => pills.has("a"), "the pill"); defers.popover = pills.get("a").button.behavior.Content; }
+    const props = { ...PROPS, agentId: "a", workspaceId: "ws", context: "agent", close() {} };
+    await act(async () => { views.set(name, create(React.createElement(QueryClientProvider, { client: queries }, React.createElement(defers[name], props)))); });
+  }
   const shows = id => JSON.stringify(views.get(id).toJSON() ?? "");
-  return { shows, get sidebar() { return sidebar; }, queries, async close() { await act(async () => { for (const view of views.values()) view.unmount(); }); queries.clear(); await stop(); } };
+  const app = { shows, get sidebar() { return sidebar; }, queries, async close() { d.windows.delete(app); await act(async () => { for (const view of views.values()) view.unmount(); }); queries.clear(); await stop(); } };
+  d.windows.add(app);
+  for (const name of open) await mount(name);
+  return app;
 }
 /** Lets app time pass, a step at a time, with the work each step starts finished before the next. */
 async function pass(ms, step = 5_000) {
@@ -251,5 +261,46 @@ scenario("a Paseo without subscriptions gets one read a minute", async d => {
   await act(() => defer(d, "a", "Continue with the report")); await pass(300_000);
   assert.ok(app.shows("a").includes("Continue with the report"));
   assert.ok(d.w.calls.length <= 6, `reads in five minutes: ${d.w.calls.length}`);
+  await app.close();
+});
+
+const VIEWS = ["panel", "popover", "screen"];
+const everywhere = (app, text, views = VIEWS) => () => views.every(name => app.shows(name).includes(text));
+
+scenario("an open panel, popover and Deferred screen read nothing while nothing changes", async d => {
+  await defer(d, "a", "Continue with the report");
+  const app = await openWindow(d, ["a", "b"], { open: VIEWS });
+  await until(everywhere(app, "Continue with the report"), "every view lists it"); await pass(5_000);
+  const settled = connections(d); await pass(240_000);
+  assert.equal(connections(d) - settled, 0, `calls in four idle minutes: ${d.w.calls.slice(settled - d.w.subscribed)}`);
+  assert.equal(d.w.subscribed, 1, "the views open no feed of their own");
+  await app.close();
+});
+
+scenario("open views follow a change made elsewhere at once, settled messages included", async d => {
+  const app = await openWindow(d, ["a"], { open: VIEWS });
+  await until(() => d.w.open.size === 1, "fed"); await pass(5_000); let before = connections(d);
+  const changed = async (what, limit) => { await pass(1_000, 1_000); const made = connections(d) - before; assert.ok(made <= limit, `${what}: ${made} calls`); before = connections(d); };
+  const long = `Look at the tests ${"x".repeat(5_000)} the end`;
+  let from = Date.now(); await act(() => defer(d, "a", long, 60_000));
+  await until(everywhere(app, "the end"), "every view has the whole text"); assert.ok(Date.now() - from < 1_000, `at once: ${Date.now() - from} ms`);
+  await changed("a new message", 4);
+  await pass(75_000, 15_000); await until(async () => (await d.items())[0].state === "sent", "it is sent");
+  await until(() => everywhere(app, "Sent", ["panel", "screen"])() && !app.shows("popover").includes("the end"), "it moves to the activity");
+  from = Date.now(); await act(() => d.handlers.get("defer.clear-settled").fn({}, { paseo: d.w }));
+  await until(() => !everywhere(app, "the end", ["panel"])() && !everywhere(app, "the end", ["screen"])(), "cleared elsewhere: nothing that waits changed, and it still goes"); assert.ok(Date.now() - from < 1_000, `at once: ${Date.now() - from} ms`);
+  assert.equal(d.w.subscribed, 1); await app.close();
+});
+
+scenario("open views still follow while the feed is down, and after a queue file that couldn't be read", async d => {
+  const app = await openWindow(d, ["a"], { open: VIEWS });
+  await until(() => d.w.open.size === 1, "fed");
+  const good = JSON.stringify({ ...JSON.parse(await readFile(d.file, "utf8").catch(() => '{"version":1,"items":[]}')) });
+  await writeFile(d.file, "{ broken"); await pass(15_000, 15_000);
+  await writeFile(d.file, good); await pass(15_000, 15_000);
+  await act(() => defer(d, "a", "Continue with the report")); await until(everywhere(app, "Continue with the report"), "they recover");
+  d.w.down = true; await act(async () => { for (const s of [...d.w.open]) s.close(); });
+  await act(() => defer(d, "a", "Written while it was down")); await pass(75_000);
+  await until(everywhere(app, "Written while it was down"), "the slow read reaches them");
   await app.close();
 });

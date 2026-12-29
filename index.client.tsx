@@ -3,7 +3,7 @@ import { contributeChat } from "./client/chat";
 import { contributeDisplay, OVERVIEW_SCREEN } from "./client/display";
 import { contributePinnedTimeline } from "./client/timeline-footer";
 import { contributeTimeline } from "./client/timeline";
-import type { PluginClientContext, PluginScreenProps } from "@getpaseo/plugin/client";
+import type { PluginAgentPanelProps, PluginClientContext, PluginScreenProps } from "@getpaseo/plugin/client";
 import { createLiveQueue } from "./client/live";
 import { DeferPanel } from "./client/panel";
 import { contributeClient } from "./client/pill";
@@ -22,7 +22,9 @@ export default function contribute(host: PluginClientContext) {
   // Paseo 0.16's composer controls, read from the raw host context.
   const detachComposer = attachComposerHost(host);
   const openSettings = () => client.openSettings("display");
-  const Overview = (props: PluginScreenProps) => <DeferOverview {...props} openSettings={openSettings} />;
+  const Overview = (props: PluginScreenProps) => <DeferOverview {...props} live={live} openSettings={openSettings} />;
+
+  const Panel = (props: PluginAgentPanelProps) => <DeferPanel {...props} live={live} />;
 
   // Paseo 0.20.3+ pins waiting messages under the chat; the inline cards hide there.
   const removeFooter = contributePinnedTimeline(client, live);
@@ -36,7 +38,7 @@ export default function contribute(host: PluginClientContext) {
       title: "Defer",
       icon: "Clock",
       locations: ["workspace", "explorer"],
-      Component: DeferPanel,
+      Component: Panel,
     }),
     client.addCommandCenterItem({
       id: "defer-message",
