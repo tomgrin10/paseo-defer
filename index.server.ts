@@ -19,7 +19,7 @@ import {
 } from "./shared/defer";
 import {
   fetchSessionWindow,
-  fetchSessions,
+  fetchPickerSessions,
   canWriteRows,
   getProviderByAgentId,
   hasRememberedPaseo,
@@ -132,7 +132,7 @@ export default function contribute(server: PluginServerContext) {
     return { settings: saved };
   }));
   server.handle(listSessions, inCall(async (_) => {
-    return { sessions: await fetchSessions() };
+    return { sessions: await fetchPickerSessions() };
   }));
 
   server.handle(createDeferred, inCall(async (input) => {

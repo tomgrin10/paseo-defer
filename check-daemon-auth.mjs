@@ -24,7 +24,7 @@ function check(condition, description) {
   if (!condition) failures.push(description);
 }
 
-function load(files = new Map()) {
+function load(files = new Map(), own = {}) {
   const options = [];
   const reads = [];
   const usageReads = [];
@@ -32,7 +32,8 @@ function load(files = new Map()) {
     constructor(input) {
       options.push(input);
     }
-    async connect() {}
+    async connect() { if (own.refuses) throw new Error("refused"); }
+    async fetchAgents() { return { entries: own.agents ?? [] }; }
     async close() {}
     async listProviderUsage() {
       usageReads.push(true);
@@ -114,6 +115,24 @@ try {
   check(firstWindow.usedPct === 86.4 && firstWindow.resetsAt === firstProvider, "the window read carries the share already used");
   check(secondWindow.usedPct === null, "a provider that reports no share claims none");
   check(runtime.usageReads.length === 2, "the share comes from the same cached read");
+
+  // `every-agent-is-seen`: the picker lists sessions in a workspace without a project, which only the own connection sees.
+  const listed = id => ({ agent: { id, title: id, status: "idle", provider: "provider-a", updatedAt: "2026-09-02T15:00:00Z" }, project: id === "hidden" ? null : { projectName: "shop", workspaceName: "Gift cards" } });
+  const hostClient = { agents: { list: async () => ({ entries: [listed("seen")] }) }, providers: {}, workspaces: {} };
+  for (const refuses of [false, true]) {
+    runtime = load(new Map(), { agents: ["seen", "hidden"].map(listed), refuses });
+    runtime.graph.rememberPaseo(hostClient);
+    const names = (await runtime.graph.fetchPickerSessions()).map(session => session.id).sort().join();
+    if (refuses) check(names === "seen", `the picker still lists what the host shows when the own connection can't open: ${names}`);
+    else check(names === "hidden,seen", `the picker lists a session in a workspace without a project: ${names}`);
+    const opened = runtime.options.length;
+    await runtime.graph.fetchPickerSessions();
+    check(runtime.options.length === opened && opened === 1, `a second read within the cache window opens nothing: ${runtime.options.length}`);
+  }
+  runtime = load(new Map(), { agents: ["seen", "hidden"].map(listed) });
+  runtime.graph.rememberPaseo(hostClient);
+  await runtime.graph.getProviderByAgentId("seen");
+  check(runtime.options.length === 0, "work that runs on a timer still opens no connection for a session the host shows");
 
   // Once any server handler or lifecycle hook has supplied Paseo's own API,
   // background work must reuse that authenticated connection. Opening a second
