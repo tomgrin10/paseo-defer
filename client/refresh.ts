@@ -1,11 +1,11 @@
 /**
  * In-app notifier tying the Defer views to the composer pill.
  *
- * Paseo has no server-to-client push for plugin state yet, so the pill polls.
- * Polling alone would leave a stale count on screen for up to one interval
- * after the user queues or cancels something in a panel, and the panel and the
- * pill live in the same client bundle, so a plain module-scope fan-out closes
- * that gap without another daemon round trip.
+ * The window's feed (`queue-feed.ts`) pushes every change by itself. Where a
+ * host has no feed, or it is down, the queue is read once a minute, which would
+ * leave a stale count on screen after the user queues or cancels something. The
+ * views live in one client bundle, so a plain module-scope fan-out closes that
+ * gap: the feed's reader hears it and reads at once.
  */
 import { clientBridge } from "../shared/bridge";
 

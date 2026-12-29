@@ -10,8 +10,8 @@ const FileSchema = z.object({ version: z.literal(1), settings: SettingsSchema })
 const filePath = () => join(dataDir(), "settings.json");
 
 /**
- * Cached after the first read: `defer.list` carries the settings, every view
- * polls it, and a preference changes only when someone presses a chip.
+ * Cached after the first read: every queue read carries the settings, and a
+ * preference changes only when someone presses a chip.
  */
 let cached: Settings | null = null;
 

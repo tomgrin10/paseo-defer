@@ -6,14 +6,14 @@ import { Pressable, Text, View, type PressableStateCallbackType } from "react-na
 import {
   createDeferred,
   DEFAULT_SETTINGS,
-  listDeferred,
   type Deferred,
   type PillMode,
   type Trigger,
 } from "../shared/defer";
 import { byDueAt, deferredTitle, pillLabel, queuedLabel, stateLabel } from "../shared/format";
 import { tickFor, TimerGlyph, useNow } from "./kit";
-import type { LiveQueue } from "./live";
+import { createLiveQueue, type LiveQueue } from "./live";
+import { followQueue } from "./queue-feed";
 import { IconSwap } from "./motion";
 import { canObserveAgents, followAgents, type AgentList, type AgentUpdate } from "./agents";
 import { offerComposerDraft, readComposerDraft } from "./handoff";
@@ -37,9 +37,8 @@ import { notifyDeferChanged, onDeferChanged } from "./refresh";
  * `pillMode` to `waiting`, and then only a session with a queue carries a pill.
  *
  * Paseo owns the pressable, the pending spinner, error toasts and placement; a
- * plugin owns whether the pill exists at all. There is no push channel for
- * plugin state yet, so this polls, and a mutation in a Defer view refreshes it
- * immediately through `refresh.client`.
+ * plugin owns whether the pill exists at all. The queue arrives on the window's
+ * one feed (`queue-feed.ts`), which this entrypoint opens for every view.
  *
  * Pressing the pill toggles a preview of the waiting messages, so the queue can
  * be read without losing the transcript; the preview itself is the button that
@@ -49,11 +48,6 @@ import { notifyDeferChanged, onDeferChanged } from "./refresh";
  * timings a chip cannot say. With nothing waiting and nothing typed there is
  * nothing to preview, and the press opens the panel directly.
  */
-const POLL_MS = 30_000;
-
-/** Long enough to coalesce a burst of agent updates, short enough to feel live. */
-const DEBOUNCE_MS = 250;
-
 /**
  * Backstop for a pressed preview. Pressing the pill again closes it, but a
  * plugin cannot see clicks landing anywhere else, so a card left behind would
@@ -109,10 +103,6 @@ type LegacyPillProps = {
 const HOST_PILL_INSET = { horizontal: 13, vertical: 5 };
 
 const NO_ITEMS: readonly Deferred[] = [];
-
-function isWaiting(item: Deferred): boolean {
-  return item.state === "pending" || item.state === "sending";
-}
 
 /**
  * Which pill is showing its preview, whether a press pinned it open, and the
@@ -415,7 +405,7 @@ function createDeferPill(
  * Headless client contribution. Registered from `index.client.tsx`, once per
  * plugin installation in each connected app.
  */
-export function contributeClient(client: PluginClientContext, live?: LiveQueue): PluginCleanup {
+export function contributeClient(client: PluginClientContext, live: LiveQueue = createLiveQueue()): PluginCleanup {
   const store = createPillStore();
 
   /** Pads and scrolls the popover body on Paseo 0.20+, which stopped doing it; a pass-through before. */
@@ -498,14 +488,12 @@ export function contributeClient(client: PluginClientContext, live?: LiveQueue):
 
   let pillMode: PillMode = DEFAULT_SETTINGS.pillMode;
   let stopped = false;
-  let running = false;
-  let queued = false;
+  let syncing = false;
   let listedSessions = false;
   /** A 0.9 observation keeps `sessions` itself; 0.8 reads once, then listens. */
   const observing = canObserveAgents(client.paseo);
   /** Whether `pillMode` and the queue have been read at least once. */
   let readQueue = false;
-  let debounce: ReturnType<typeof setTimeout> | null = null;
   /** Dismissal for a pressed preview; owned here so cleanup can release it. */
   let previewTimer: ReturnType<typeof setTimeout> | null = null;
   /** When the card last handled a press, to swallow the echo below it. */
@@ -548,7 +536,7 @@ export function contributeClient(client: PluginClientContext, live?: LiveQueue):
       clearPreviewTimer();
       store.hidePreview(agentId);
     }
-    // Refreshes this pill and any open Defer view, without waiting for a poll.
+    // Refreshes any open Defer view, and this pill where no feed pushes the change.
     notifyDeferChanged();
     return item;
   }
@@ -608,12 +596,12 @@ export function contributeClient(client: PluginClientContext, live?: LiveQueue):
     if (stopped) return;
     if (update.kind === "remove") {
       const removed = drop(update.agentId);
-      live?.placeAgents(workspaceOf);
+      live.placeAgents(workspaceOf);
       if (removed) reconcilePills();
       return;
     }
     const place = placement(update.agent);
-    live?.placeAgents(workspaceOf);
+    live.placeAgents(workspaceOf);
     if (place === null) {
       // Reaches here for a session that just closed, which must lose its pill.
       // It keeps its workspace: a message still waits for it there.
@@ -753,7 +741,7 @@ export function contributeClient(client: PluginClientContext, live?: LiveQueue):
       if (place === null) continue;
       sessions.set(place.agentId, place.workspaceId);
     }
-    live?.placeAgents(workspaceOf);
+    live.placeAgents(workspaceOf);
     listedSessions = true;
   }
 
@@ -763,52 +751,38 @@ export function contributeClient(client: PluginClientContext, live?: LiveQueue):
     replaceSessions(listed);
   }
 
+  /** Applies the queue the feed last published. */
   async function sync(): Promise<void> {
-    if (stopped) return;
-    if (running) {
-      queued = true;
-      return;
-    }
-    running = true;
-    try {
+    if (stopped || syncing || live.settings() === null) return;
+    if (!pillItems && !listedSessions && !observing) {
       // The subscription keeps the session set current afterwards. An
       // observation brings its own snapshot, so only the legacy path reads.
-      if (!pillItems && !listedSessions && !observing) await loadSessions();
-      const { items, settings } = await client.rpc(listDeferred, { waiting: true });
+      syncing = true;
+      try {
+        await loadSessions();
+      } catch (error) {
+        // Must not kill the entrypoint: the next queue read tries again.
+        console.warn("[defer] pill sync failed", String(error));
+        return;
+      } finally {
+        syncing = false;
+      }
       if (stopped) return;
-      pillMode = settings.pillMode;
-      live?.publish(items);
-      const byAgent = new Map<string, Deferred[]>();
-      for (const item of items) {
-        if (!isWaiting(item)) continue;
-        const existing = byAgent.get(item.agentId);
-        if (existing === undefined) byAgent.set(item.agentId, [item]);
-        else existing.push(item);
-      }
-      // Marked read before the store announces the change: the composer item
-      // reads the mode on that announcement and must see the saved one.
-      readQueue = true;
-      store.replaceItems(byAgent);
-      reconcilePills();
-    } catch (error) {
-      // A failed read must not kill the entrypoint: the interval retries, and
-      // the panel surfaces the same failure where the user can see it.
-      console.warn("[defer] pill sync failed", String(error));
-    } finally {
-      running = false;
-      if (queued && !stopped) {
-        queued = false;
-        void sync();
-      }
     }
-  }
-
-  function scheduleSync(): void {
-    if (stopped || debounce !== null) return;
-    debounce = setTimeout(() => {
-      debounce = null;
-      void sync();
-    }, DEBOUNCE_MS);
+    const settings = live.settings();
+    if (settings === null) return;
+    pillMode = settings.pillMode;
+    const byAgent = new Map<string, Deferred[]>();
+    for (const item of live.waiting()) {
+      const existing = byAgent.get(item.agentId);
+      if (existing === undefined) byAgent.set(item.agentId, [item]);
+      else existing.push(item);
+    }
+    // Marked read before the store announces the change: the composer item
+    // reads the mode on that announcement and must see the saved one.
+    readQueue = true;
+    store.replaceItems(byAgent);
+    reconcilePills();
   }
 
   const unsubscribeAgents = pillItems ? () => undefined : followAgents(
@@ -888,14 +862,20 @@ export function contributeClient(client: PluginClientContext, live?: LiveQueue):
       })
     : null;
 
-  const unsubscribeChanges = onDeferChanged(scheduleSync);
-  const timer = setInterval(() => void sync(), POLL_MS);
-  void sync();
+  // `placeAgents` announces too; only a new queue or mode matters here.
+  let applied = live.queueRevision();
+  const unsubscribeLive = live.subscribe(() => {
+    if (applied === live.queueRevision()) return;
+    applied = live.queueRevision();
+    void sync();
+  });
+  const feed = followQueue(client, live);
+  const unsubscribeChanges = onDeferChanged(feed.refresh);
 
   return () => {
     stopped = true;
-    clearInterval(timer);
-    if (debounce !== null) clearTimeout(debounce);
+    feed.stop();
+    unsubscribeLive();
     clearPreviewTimer();
     unsubscribeChanges();
     unsubscribeAgents();
@@ -908,7 +888,7 @@ export function contributeClient(client: PluginClientContext, live?: LiveQueue):
     sessions.clear();
     shown.clear();
     workspaceOf.clear();
-    live?.placeAgents(workspaceOf);
+    live.placeAgents(workspaceOf);
     store.hidePreview();
     store.replaceItems(new Map());
   };

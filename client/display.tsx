@@ -5,12 +5,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, ScrollView, Text, View } from "react-native";
 import { DEFAULT_SETTINGS, listDeferred, updateSettings, type PillMode } from "../shared/defer";
-import { displayFeed, displayPreferences, displayRpc } from "../shared/display";
+import { displayPreferences } from "../shared/display";
 import { pillLabel } from "../shared/format";
 import { errorText, useNow } from "./kit";
 import { useLiveQueue, type LiveQueue } from "./live";
 import { notifyDeferChanged } from "./refresh";
-import { watchSettings } from "./settings-feed/index";
 import { sidebarVisibility } from "./sidebar-visibility";
 import { tabular } from "./theme";
 
@@ -111,7 +110,7 @@ function DisplaySettings({ theme }: PluginSurfaceProps) {
   );
 }
 
-/** Push settings across clients; older hosts fall back to one read a minute. */
+/** The saved settings arrive on the window's queue feed (`client/queue-feed.ts`). */
 export function contributeDisplay(client: PluginClientContext, live: LiveQueue) {
   function DeferredSidebarItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
     useLiveQueue(live);
@@ -144,23 +143,24 @@ export function contributeDisplay(client: PluginClientContext, live: LiveQueue) 
     onSelect({ openSettings }) { openSettings("display"); },
   });
   let disposed = false;
-  let generation = 0;
-  const update = (values: Display) => { generation += 1; sidebar.set(values.showSidebar); };
+  const apply = (values: Display) => sidebar.set(values.showSidebar);
+  // From this window's own settings screen: newer than a read that is still on its way.
+  const update = (values: Display) => { live.displayChanged(); apply(values); };
   listeners.add(update);
-  const feed = watchSettings({
-    client, contract: displayFeed,
-    revision: () => generation,
-    read: () => client.rpc(displayRpc.read, {}),
-    apply: result => {
-      if (!disposed && result.status === "ready") {
-        const parsed = displayPreferences.schema.safeParse(result.values);
-        if (parsed.success) { sidebar.set(parsed.data.showSidebar); for (const listener of listeners) listener(parsed.data); }
-      }
-    },
+  let seen = live.display();
+  const unsubscribe = live.subscribe(() => {
+    const document = live.display();
+    if (disposed || document === seen) return;
+    seen = document;
+    if (document?.status !== "ready") return;
+    const parsed = displayPreferences.schema.safeParse(document.values);
+    if (!parsed.success) return;
+    apply(parsed.data);
+    for (const listener of listeners) if (listener !== update) listener(parsed.data);
   });
   return () => {
     disposed = true;
-    feed.stop();
+    unsubscribe();
     listeners.delete(update);
     sidebar.dispose();
     removeSettings();

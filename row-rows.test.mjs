@@ -81,7 +81,7 @@ async function sidebar(t, agents) {
   return {
     host, drawn, shown,
     rows: (ids) => act(() => root.update(ids.map((id) => React.createElement(Row.Provider, { key: id, value: id }, React.createElement(Item, { workspaceId: id }))))),
-    publish: (items) => act(() => live.publish(items)),
+    publish: (items) => act(() => live.publish({ items, settings: { pillMode: "always" } })),
   };
 }
 
