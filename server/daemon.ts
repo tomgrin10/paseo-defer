@@ -494,6 +494,20 @@ export async function fetchSessions(): Promise<SessionRow[]> {
   return rows;
 }
 
+let pickerCache: { at: number; rows: SessionRow[] } | null = null;
+
+/**
+ * The sessions a person can pick, read on Defer's own connection: the host's plugin client leaves out agents in a
+ * workspace without a project (`every-agent-is-seen`). Only for a screen someone has open; timer work keeps to
+ * `fetchSessions`, which opens no connection. Without the own connection the host's shorter list is still useful.
+ */
+export async function fetchPickerSessions(): Promise<SessionRow[]> {
+  if (pickerCache !== null && Date.now() - pickerCache.at < SESSIONS_TTL_MS) return pickerCache.rows;
+  const rows = await withDaemon(readSessions).catch(() => fetchSessions());
+  pickerCache = { at: Date.now(), rows };
+  return rows;
+}
+
 const USAGE_TTL_MS = 60_000;
 /** The provider's rolling window as Defer reads it: when it ends, and how much of it is spent. */
 export interface SessionWindow {
@@ -605,4 +619,5 @@ export function clearCaches(): void {
   usageCache.clear();
   lookedUp.clear();
   sessionsCache = null;
+  pickerCache = null;
 }
